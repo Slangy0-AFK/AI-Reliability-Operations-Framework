@@ -493,6 +493,21 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         self.assertEqual((segment["status"], segment["error_type"]), ("exception", "RuntimeError"))
         self.assertNotIn("mathmesh_full_audit", segment)
 
+    def test_measurement_verifies_grounded_report_and_authenticates_its_digest(self):
+        self.service = FakeGroundedService(self.root / "memory.sqlite3")
+        workload = self.workload(
+            steps=2, retrieval_plan=((3, 2),), retrieval_categories=("exact",),
+            checkpoint_authentication_key=b"k" * 32, propagate_events=True, require_backend_execution=True,
+        )
+        with ResourceSupervisor([os.getpid()], disk_limits={self.root: 0},
+                                max_tree_rss_bytes=1024**3) as supervisor:
+            result = measured_workload(workload, supervisor, max_actions=None, verify_grounded=True)
+        report = result["grounded_retrieval_report"]
+        digest = hashlib.sha256(json.dumps(report, sort_keys=True, separators=(",", ":"),
+                                           allow_nan=False).encode()).hexdigest()
+        self.assertEqual(report["groups"][0]["correct"], 1)
+        self.assertEqual(result["measurement_segment"]["grounded_report_sha256"], digest)
+
     def test_interrupted_measurement_is_recorded_without_fabricated_completion(self):
         workload = self.workload(checkpoint_authentication_key=b"k" * 32)
         self.service.interrupt = True

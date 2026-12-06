@@ -93,10 +93,12 @@ def read_checkpoint_key(path: Path) -> bytes:
 
 def measured_workload(
     workload: IntegratedMemoryWorkload, supervisor: ResourceSupervisor, *, max_actions: int | None,
-    full_audit: Callable[[], dict] | None = None,
+    full_audit: Callable[[], dict] | None = None, verify_grounded: bool = False,
 ) -> dict:
     if not workload.authenticated:
         raise ValueError("measured workload segments require authenticated checkpoints")
+    if verify_grounded and workload.retrieval_categories is None:
+        raise ValueError("grounded result verification requires grounded questions")
     initial = workload.journal.verify()
     segment_id = str(uuid.uuid4())
     prefix = f"qualification:{workload.run_id}:measurement:{segment_id}"
@@ -111,8 +113,17 @@ def measured_workload(
         raise RuntimeError("workload measurement start checkpoint verification failed")
     returned = False
     audit_result = None
+    grounded_report_hash = None
     try:
         result = workload.run(max_actions=max_actions, supervisor=supervisor)
+        if verify_grounded and result["complete"]:
+            supervisor.check()
+            report = workload.retrieval_report()
+            grounded_report_hash = hashlib.sha256(json.dumps(
+                report, sort_keys=True, separators=(",", ":"), allow_nan=False
+            ).encode()).hexdigest()
+            result["grounded_retrieval_report"] = report
+            supervisor.check()
         if full_audit is not None and result["complete"]:
             supervisor.check()
             audit_result = full_audit()
@@ -132,11 +143,13 @@ def measured_workload(
             "error_type": type(error).__name__ if error is not None else None,
             "resources": supervisor.summary(),
             "boundary": "workload run including validation, gate waits, integration audit delivery and "
-                        "requested full audit; excludes service setup and preflight",
+                        "requested result and audit verification; excludes service setup and preflight",
             "resource_boundary": "supervisor lifetime, including preflight; sampled selected process trees",
         }
         if audit_result is not None:
             evidence["mathmesh_full_audit"] = audit_result
+        if grounded_report_hash is not None:
+            evidence["grounded_report_sha256"] = grounded_report_hash
         workload.memory.checkpoint(f"{prefix}:end", evidence)
         if workload.memory.restore(f"{prefix}:end") != evidence:
             raise RuntimeError("workload measurement checkpoint verification failed")
@@ -184,6 +197,8 @@ def main() -> None:
     parser.add_argument("--max-actions", type=int)
     parser.add_argument("--measure-run", action="store_true",
                         help="persist an authenticated wall-time and sampled-resource segment")
+    parser.add_argument("--verify-grounded-results", action="store_true",
+                        help="verify and report grounded retrieval results after a completed measured workload")
     parser.add_argument("--checkpoint-key-file", type=Path,
                         help="owner-only file containing at least 32 bytes for checkpoint authentication")
     parser.add_argument("--propagate-events", action="store_true")
@@ -227,6 +242,8 @@ def main() -> None:
         key is None or args.reconcile_pending_retrieval or args.reconcile_failed_retrieval or args.retrieval_report
     ):
         parser.error("--measure-run requires a checkpoint key and cannot be used with reconciliation or reporting")
+    if args.verify_grounded_results and not args.measure_run:
+        parser.error("--verify-grounded-results requires --measure-run")
     if args.verify_mathmesh_full_chain and (
         args.mathmesh_service_pid is None or args.reconcile_pending_retrieval
         or args.reconcile_failed_retrieval or args.retrieval_report
@@ -254,6 +271,8 @@ def main() -> None:
         )):
             raise ValueError("retrieval plan must be a JSON array of action-distance pairs")
         plan = tuple((item[0], item[1]) for item in parsed)
+    if args.verify_grounded_results and categories is None:
+        parser.error("--verify-grounded-results requires grounded retrieval categories")
     mathmesh = None
     mathmesh_url = None
     if args.mathmesh_service_pid is not None:
@@ -334,7 +353,8 @@ def main() -> None:
             result = workload.retrieval_report()
         else:
             full_audit = mathmesh.verify_full_audit if args.verify_mathmesh_full_chain and mathmesh else None
-            result = (measured_workload(workload, supervisor, max_actions=args.max_actions, full_audit=full_audit)
+            result = (measured_workload(workload, supervisor, max_actions=args.max_actions, full_audit=full_audit,
+                                        verify_grounded=args.verify_grounded_results)
                       if args.measure_run else workload.run(max_actions=args.max_actions, supervisor=supervisor))
             if not args.measure_run and full_audit is not None and result["complete"]:
                 supervisor.check()

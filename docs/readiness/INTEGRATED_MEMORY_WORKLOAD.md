@@ -98,6 +98,11 @@ process loss can leave a start without an end and must not be counted as a
 completed measurement. Segments alone do not establish a matched baseline,
 account for downtime between restarts, or prevent rollback of a complete older
 snapshot.
+Add `--verify-grounded-results` to a measured grounded run to verify stored
+memory and audited retrievals after completion, include that work in segment
+wall time, print the full retrieval report and authenticate its SHA-256 in the
+segment checkpoint. This does not turn incorrect or missing answers into
+passes, and partial segments do not produce a completed retrieval report.
 
 ## Reproduce the bounded live probe
 
