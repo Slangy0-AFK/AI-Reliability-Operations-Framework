@@ -31,3 +31,11 @@ class TaskConflict(FrameworkError):
 
 class CircuitOpen(FrameworkError):
     """Raised when a circuit breaker is open."""
+
+
+class IntegrationError(FrameworkError):
+    """Raised when an external integration fails or returns invalid data."""
+
+
+class IntegrationUnavailable(IntegrationError):
+    """Raised when an external integration cannot be executed."""

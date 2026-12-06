@@ -4,7 +4,7 @@
 
 `ReliabilityFramework` is the composition root. It builds independent local services under the configured data directory: `MemoryStore` and `AgentCoordinator` use SQLite; `AuditLog` writes JSON Lines; the event bus, metrics, tracing, health registry, adapter registry, policy engine, cost meter, and governance ledger are directly usable separately.
 
-Shared dataclasses in `ai_reliability.models` provide actor, event, memory, policy, and evaluation shapes. `ai_reliability.mathematics` provides common `Measurement`, scalar/set constraints, uncertainty and resource calculations used by memory, security, data, agents, reliability, telemetry, cost, governance, and evaluation. `FrameworkConfig` validates operational settings. `FrameworkError` subclasses give callers typed failure signals. Components do not call a model or execute external tools.
+Shared dataclasses in `ai_reliability.models` provide actor, event, memory, policy, and evaluation shapes. `ai_reliability.mathematics` provides common `Measurement`, scalar/set constraints, uncertainty and resource calculations used by memory, security, data, agents, reliability, telemetry, cost, governance, and evaluation. `FrameworkConfig` validates operational settings. `FrameworkError` subclasses give callers typed failure signals. Optional adapters execute trusted external code only when explicitly invoked.
 
 ```text
 Caller / existing AI platform
@@ -33,6 +33,13 @@ executed until `qualify()` is called; the configured checkout must be trusted.
 Other source systems can register caller-implemented adapters that preserve
 provenance and validate records before use. The registry is not a security
 sandbox.
+
+When `stability_toolkit_repo` is configured, the framework registers the
+System-Stability advisory adapter and its interface probes with health,
+qualification, and evaluation. Advisory outputs flow into shared measurements
+and in-process events; failure events and counters reflect adapter execution,
+not detected system crashes. Consumers may use the limits for resource planning,
+but they are never enforced automatically. See the [toolkit guide](integrations/system-stability-toolkit.md).
 
 ## Design constraints
 

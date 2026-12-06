@@ -38,6 +38,13 @@ Register checks returning `True`, `False`, `None` (unverified), or an `Evaluatio
 
 ## Integration qualification
 
+With `FrameworkConfig(stability_toolkit_repo=Path(...))`, use
+`framework.adapters.get("system_stability_toolkit").recommend(...)` for
+workload advice. `framework.evaluation.run()` and `framework.health.check()`
+exercise the advisory interface, not system health. See the
+[toolkit guide](integrations/system-stability-toolkit.md) for inputs,
+measurements, events, errors, and limitations.
+
 `framework.qualify()` checks the registered optional integrations and returns
 statuses, capabilities, repository revisions, and evidence details. Point
 `AI_RELIABILITY_RECALL_REPO` at a trusted Recall checkout to call the existing

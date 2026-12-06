@@ -7,6 +7,7 @@ from .audit import AuditLog
 from .config import FrameworkConfig
 from .cost import CostMeter, CostRates
 from .events import EventBus
+from .evaluation import EvaluationRunner
 from .governance import GovernanceLedger
 from .integrations import EnergyEvidenceAdapter, RecallHarnessAdapter
 from .memory import MemoryStore
@@ -16,6 +17,7 @@ from .qualification import QualificationRunner
 from .registry import AdapterRegistry
 from .reliability import HealthRegistry
 from .security import PolicyEngine
+from .stability import StabilityToolkitAdapter
 
 
 class ReliabilityFramework:
@@ -44,6 +46,14 @@ class ReliabilityFramework:
         self.tracer = Tracer(self.metrics)
         self.health = HealthRegistry()
         self.costs = CostMeter(rates or CostRates())
+        self.evaluation = EvaluationRunner()
+        if self.config.stability_toolkit_repo is not None:
+            stability = StabilityToolkitAdapter(
+                self.config.stability_toolkit_repo, metrics=self.metrics, events=self.events
+            )
+            self.adapters.register(stability.name, stability)
+            self.health.register(stability.name, stability.health_check)
+            self.evaluation.register(stability.name, stability.evaluate)
 
     def qualify(self) -> dict[str, object]:
         """Run registered integration probes; this does not certify the full ecosystem."""

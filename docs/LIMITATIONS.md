@@ -5,7 +5,8 @@ This initial release implements practical local primitives. It is not a complete
 ## Not implemented
 
 - Connectors for SQL/NoSQL databases, APIs, document formats, message brokers/event streams, and an executable Self-Sustaining Energy planner.
-- Direct Zeta, MathMesh, System-Stability, and Deterministic RAG adapters in this package; their current integration path is through Recall's optional four-system harness.
+- Direct Zeta, MathMesh, and Deterministic RAG adapters in this package; their current integration path is through Recall's optional four-system harness.
+- The optional System-Stability adapter provides workload advice, not host monitoring, crash detection, automatic enforcement, or safety guarantees.
 - Retrieval ranking/indexing, semantic memory drift detection, automatic duplicate fact resolution, conversation summarization, or conflict arbitration.
 - Mathematical certification, calibrated source trust, semantic drift, optimal multidimensional scheduling, or deployment-level performance evaluation. See `MATHEMATICAL_LIMITATIONS.md`.
 - Remote/distributed multi-agent coordination, cycle-aware dependency scheduling beyond public API constraints, process workers, or transactional external side effects.

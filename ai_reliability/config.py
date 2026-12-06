@@ -17,6 +17,7 @@ class FrameworkConfig:
     circuit_failure_threshold: int = 3
     circuit_reset_seconds: float = 30.0
     extra: dict[str, str] = field(default_factory=dict)
+    stability_toolkit_repo: Path | None = None
 
     def __post_init__(self) -> None:
         if self.retention_days is not None and self.retention_days < 0:
