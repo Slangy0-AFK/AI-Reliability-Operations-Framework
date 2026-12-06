@@ -107,6 +107,22 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         self.assertFalse((self.root / "journal.sqlite3").exists())
         self.assertFalse(self.service.rows)
 
+    def test_exact_action_distance_targets_writes_not_intervening_queries(self):
+        options = {"retrieval_action_distances": (2, 5)}
+        self.workload(**options).run(max_actions=3)
+        self.assertTrue(self.workload(**options).run()["complete"])
+        first = self.service.store.restore("qualification:run-1:result:3")
+        second = self.service.store.restore("qualification:run-1:result:6")
+        self.assertEqual((first["key"], first["distance_actions"]), ("item-1", 2))
+        self.assertEqual((second["key"], second["distance_actions"]), ("item-1", 5))
+
+    def test_action_distance_schedule_rejects_queries_and_unavailable_history(self):
+        for schedule in ((3,), (2, 3), (2, 0), (2, True)):
+            with self.subTest(schedule=schedule), self.assertRaises(ValueError):
+                self.workload(retrieval_action_distances=schedule)
+        with self.assertRaises(ValueError):
+            self.workload(retrieval_distances=(0,), retrieval_action_distances=(1,))
+
     def test_authenticated_workload_resumes_and_rejects_rewritten_checkpoint(self):
         key = b"k" * 32
         workload = self.workload(checkpoint_authentication_key=key)

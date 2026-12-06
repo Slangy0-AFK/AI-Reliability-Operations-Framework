@@ -160,6 +160,11 @@ between the retrieval journal action and the target write action, including
 intervening retrieval actions. Distances are part of the immutable run
 configuration and are not model-token distances. This option does not add
 semantic questions or make this workload a complete qualification.
+Alternatively, `--retrieval-action-distances 1000 4000` schedules exact
+distances in journal actions and records them automatically. Each distance
+must point to an existing write, not an intervening retrieval; infeasible
+schedules are rejected before the run. These are operation distances, not
+token distances.
 
 To enable MathMesh auditing, also provide `--propagate-events`,
 `--checkpoint-key-file`, and `--mathmesh-service-pid`, with the local

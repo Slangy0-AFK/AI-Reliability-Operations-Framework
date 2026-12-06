@@ -99,6 +99,7 @@ class IntegratedMemoryWorkload:
         integration_audit: Callable[[Mapping[str, Any], str], dict[str, Any]] | None = None,
         integration_audit_identity: str | None = None,
         retrieval_distances: tuple[int, ...] | None = None,
+        retrieval_action_distances: tuple[int, ...] | None = None,
         record_action_distances: bool = False,
         require_backend_execution: bool = False,
     ) -> None:
@@ -121,10 +122,26 @@ class IntegratedMemoryWorkload:
                         f"retrieval distance {distance} exceeds available history "
                         f"at step {index * retrieval_interval}"
                     )
+        if retrieval_action_distances is not None:
+            if (retrieval_distances is not None or not isinstance(retrieval_action_distances, tuple)
+                    or not retrieval_action_distances
+                    or any(type(distance) is not int or distance < 1 for distance in retrieval_action_distances)):
+                raise ValueError("action distances must be a non-empty tuple of positive integers, used alone")
+            if len(retrieval_action_distances) > steps // retrieval_interval:
+                raise ValueError("retrieval schedule contains distances that would never be exercised")
+            for index, distance in enumerate(retrieval_action_distances, start=1):
+                retrieval_action = index * (retrieval_interval + 1)
+                target_action = retrieval_action - distance
+                if target_action < 1 or target_action % (retrieval_interval + 1) == 0:
+                    raise ValueError(
+                        f"action distance {distance} does not identify a stored write at action {retrieval_action}"
+                    )
         if not isinstance(record_action_distances, bool) or (
-            record_action_distances and retrieval_distances is None
+            record_action_distances and retrieval_distances is None and retrieval_action_distances is None
         ):
             raise ValueError("action-distance evidence requires scheduled retrieval distances")
+        if retrieval_action_distances is not None:
+            record_action_distances = True
         if not agent_id or not service_identity:
             raise ValueError("agent_id and service_identity are required")
         if not isinstance(propagate_events, bool):
@@ -149,6 +166,7 @@ class IntegratedMemoryWorkload:
         self.interval = retrieval_interval
         self.distance = distance_steps
         self.retrieval_distances = retrieval_distances
+        self.retrieval_action_distances = retrieval_action_distances
         self.record_action_distances = record_action_distances
         self.require_backend_execution = require_backend_execution
         self.agent_id = agent_id
@@ -170,6 +188,8 @@ class IntegratedMemoryWorkload:
             config["integration_audit_identity"] = integration_audit_identity
         if retrieval_distances is not None:
             config["retrieval_distances"] = list(retrieval_distances)
+        if retrieval_action_distances is not None:
+            config["retrieval_action_distances"] = list(retrieval_action_distances)
         if record_action_distances:
             config["action_distance_evidence"] = 1
         if require_backend_execution:
@@ -193,6 +213,14 @@ class IntegratedMemoryWorkload:
         return f"item-{step}"
 
     def _retrieval_target(self, memory_step: int) -> tuple[str, int]:
+        if self.retrieval_action_distances is not None:
+            index = memory_step // self.interval - 1
+            distance = self.retrieval_action_distances[index % len(self.retrieval_action_distances)]
+            retrieval_action = (index + 1) * (self.interval + 1)
+            operation, target = self._action(retrieval_action - distance)
+            if operation != "write" or target < 1:
+                raise RuntimeError("retrieval schedule does not identify a stored write")
+            return self._key(target), target
         if self.retrieval_distances is not None:
             index = memory_step // self.interval - 1
             distance = self.retrieval_distances[index % len(self.retrieval_distances)]

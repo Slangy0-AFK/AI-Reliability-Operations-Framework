@@ -50,8 +50,11 @@ def main() -> None:
     parser.add_argument("--steps", type=int, required=True)
     parser.add_argument("--retrieval-interval", type=int, required=True)
     parser.add_argument("--distance-steps", type=int, required=True)
-    parser.add_argument("--retrieval-distances", type=int, nargs="+",
-                        help="cycle exact retrieval distances in memory writes; zero retrieves the current value")
+    distances = parser.add_mutually_exclusive_group()
+    distances.add_argument("--retrieval-distances", type=int, nargs="+",
+                           help="cycle retrieval distances in memory writes; zero retrieves the current value")
+    distances.add_argument("--retrieval-action-distances", type=int, nargs="+",
+                           help="cycle exact journal-action distances to stored write actions")
     parser.add_argument("--record-action-distances", action="store_true",
                         help="also record retrieval distance in journal actions")
     parser.add_argument("--max-actions", type=int)
@@ -113,6 +116,8 @@ def main() -> None:
         integration_audit=mathmesh.record_integration_event if mathmesh is not None else None,
         integration_audit_identity=mathmesh_url,
         retrieval_distances=tuple(args.retrieval_distances) if args.retrieval_distances is not None else None,
+        retrieval_action_distances=(tuple(args.retrieval_action_distances)
+                                    if args.retrieval_action_distances is not None else None),
         record_action_distances=args.record_action_distances,
         require_backend_execution=args.require_backend_execution,
     )
