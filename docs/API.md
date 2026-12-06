@@ -36,6 +36,18 @@ Register an agent with permissions, create tasks with required permissions/depen
 
 Register checks returning `True`, `False`, `None` (unverified), or an `EvaluationResult`. Exceptions become failed results. `write_report(path)` serializes environment/configuration, test details, summary counts, and limitations. A report only speaks to registered checks.
 
+## Integration qualification
+
+`framework.qualify()` checks the registered optional integrations and returns
+statuses, capabilities, repository revisions, and evidence details. Point
+`AI_RELIABILITY_RECALL_REPO` at a trusted Recall checkout to call the existing
+DeepTrace/four-system harness in non-writing mode. Missing services or source
+checkouts are reported as `BLOCKED`; successful component checks do not qualify
+the complete ecosystem. Use `QualificationRunner.write_report(path, report=...)`
+to save a report without rerunning checks; an existing report is never replaced.
+`EnergyReading` carries a source, timezone-aware timestamp, and explicit
+evidence kind so simulated and real-reported values remain distinguishable.
+
 ## Shared mathematics
 
 `ai_reliability.mathematics.Measurement` records a finite scalar, unit, source, formula, timestamp, and optional confidence/sample count. `Constraint` and `SetConstraint` express hard predicates. Functions such as `estimate_proportion`, `retrieval_metrics`, `retry_success_probability`, and `fits_budget` are documented with assumptions in [MATHEMATICAL_FOUNDATION.md](../MATHEMATICAL_FOUNDATION.md). They report evidence; they do not authorize actions or assert that inputs are accurate.

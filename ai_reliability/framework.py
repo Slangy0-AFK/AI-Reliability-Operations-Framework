@@ -8,9 +8,11 @@ from .config import FrameworkConfig
 from .cost import CostMeter, CostRates
 from .events import EventBus
 from .governance import GovernanceLedger
+from .integrations import EnergyEvidenceAdapter, RecallHarnessAdapter
 from .memory import MemoryStore
 from .models import Actor
 from .observability import Metrics, Tracer
+from .qualification import QualificationRunner
 from .registry import AdapterRegistry
 from .reliability import HealthRegistry
 from .security import PolicyEngine
@@ -27,6 +29,9 @@ class ReliabilityFramework:
         )
         self.events = EventBus()
         self.adapters = AdapterRegistry()
+        self.adapters.register("recall_deeptrace", RecallHarnessAdapter())
+        self.adapters.register("self_sustaining_energy", EnergyEvidenceAdapter())
+
         def authorize_memory(action: str, actor: Actor | None, approved: bool) -> None:
             self.policy.authorize(actor or Actor(""), action, approved=approved)
 
@@ -39,3 +44,7 @@ class ReliabilityFramework:
         self.tracer = Tracer(self.metrics)
         self.health = HealthRegistry()
         self.costs = CostMeter(rates or CostRates())
+
+    def qualify(self) -> dict[str, object]:
+        """Run registered integration probes; this does not certify the full ecosystem."""
+        return QualificationRunner(self.adapters).run()

@@ -26,7 +26,13 @@ Coordination operations use SQLite transactions and conditional state updates. T
 
 ## Extension points
 
-Register a caller-implemented adapter under a stable name using `AdapterRegistry`. No plugin loading or code execution occurs automatically. CSV and JSON readers are local primitives; other source systems should implement adapters that preserve provenance and validate records before use.
+`AdapterRegistry` holds explicitly named adapters. `ReliabilityFramework`
+registers a non-writing bridge to Recall's existing qualification harness and
+an energy-reading evidence adapter. The Recall checkout is not imported or
+executed until `qualify()` is called; the configured checkout must be trusted.
+Other source systems can register caller-implemented adapters that preserve
+provenance and validate records before use. The registry is not a security
+sandbox.
 
 ## Design constraints
 

@@ -17,6 +17,7 @@ A local-first, Python framework for adding reliability, security controls, data 
 | Cost | Configurable rates for token, compute, memory, storage, network, and energy usage; per-task and comparison reports |
 | Governance | Traceable owner, risk, incident, approval, and change records |
 | Evaluation | Registered local checks with environment/configuration, duration, failures, and explicit unverified results |
+| Qualification | Structured status reporting, non-writing bridge to Recall's existing four-system harness, and explicit missing-integration blockers |
 | Mathematics | Shared measurements, constraints, drift/retrieval/data quality metrics, Wilson intervals, risk reporting, retry estimates, resource feasibility, budget heuristic, and weighted cost formula |
 
 These modules are independently importable and are composed by `ReliabilityFramework`. SQLite, JSON, CSV, and Python's standard library are sufficient for the local path.
@@ -67,7 +68,21 @@ The runnable end-to-end example is [examples/quickstart.py](examples/quickstart.
 
 ## Optional integrations
 
-`AdapterRegistry` accepts caller-provided adapters without coupling the core to a vendor. The project-specific repositories `Slangy0-AFK/zeta-scaling-toolkit`, `Slangy0-AFK/Recall-`, and `Slangy0-AFK/Self-Sustaining-energy-` are **not copied or assumed installed**; verified adapters for them are not included yet. See [integration status](docs/INTEGRATIONS.md).
+The framework registers a bridge to Recall's existing qualification harness
+and an energy-evidence adapter. The Recall checkout is not bundled or executed
+on framework construction. Set `AI_RELIABILITY_RECALL_REPO` to a trusted
+checkout before calling `framework.qualify()`; the bridge calls its non-writing
+qualification entry point and disables optional remote mutation flags. The
+energy adapter records sourced readings with explicit evidence labels, but the
+inspected Self-Sustaining Energy repository has no executable planner API, so
+that project connection remains blocked.
+
+```python
+report = framework.qualify()
+print(report["integration_status"], report["qualification_status"])
+```
+
+Qualification status is not a production-readiness claim. See [integration status](docs/INTEGRATIONS.md), the [qualification report guide](docs/QUALIFICATION.md), and the [individual integration guides](docs/integrations).
 
 ## Documentation
 
@@ -77,6 +92,7 @@ The runnable end-to-end example is [examples/quickstart.py](examples/quickstart.
 - [Limitations and unverified capabilities](docs/LIMITATIONS.md)
 - [Deployment guidance](docs/DEPLOYMENT.md)
 - [Integration guide](docs/INTEGRATIONS.md)
+- [Qualification reports](docs/QUALIFICATION.md)
 - [API overview](docs/API.md)
 - [Configuration example](config.example.json)
 - [Contributing](CONTRIBUTING.md)
