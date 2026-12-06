@@ -1,0 +1,248 @@
+import hashlib
+import json
+import sqlite3
+from collections import Counter
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from ..errors import IntegrityError
+from ..db import connect
+from ..mathematics import Measurement, changed_fraction, retrieval_metrics, serialized_size
+from ..models import Actor, MemoryRecord, to_jsonable
+
+
+class MemoryStore:
+    """SQLite-backed versioned memory with checksummed records."""
+
+    def __init__(
+        self,
+        path: Path | str,
+        retention_days: int | None = 90,
+        *,
+        authorize: Callable[[str, Actor | None, bool], None] | None = None,
+    ) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if retention_days is not None and retention_days < 0:
+            raise ValueError("retention_days must be non-negative or None")
+        self.retention_days = retention_days
+        self._authorize = authorize
+        with self._connect() as db:
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS memories (
+                    key TEXT NOT NULL, version INTEGER NOT NULL, value TEXT NOT NULL,
+                    source TEXT NOT NULL, kind TEXT NOT NULL, created_at TEXT NOT NULL,
+                    expires_at TEXT, checksum TEXT NOT NULL,
+                    PRIMARY KEY (key, version))"""
+            )
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS checkpoints (
+                    name TEXT PRIMARY KEY, payload TEXT NOT NULL, checksum TEXT NOT NULL,
+                    created_at TEXT NOT NULL)"""
+            )
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS sessions (
+                    session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    checksum TEXT NOT NULL DEFAULT '')"""
+            )
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(sessions)")}
+            if "checksum" not in columns:
+                db.execute("ALTER TABLE sessions ADD COLUMN checksum TEXT NOT NULL DEFAULT ''")
+
+    def _connect(self) -> sqlite3.Connection:
+        db = connect(self.path)
+        db.row_factory = sqlite3.Row
+        return db
+
+    @staticmethod
+    def _checksum(value: str) -> str:
+        return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+    def put(
+        self, key: str, value: str, source: str, *, kind: str = "fact",
+        actor: Actor | None = None, approved: bool = False,
+    ) -> MemoryRecord:
+        if self._authorize:
+            self._authorize("memory.write", actor, approved)
+        if not key or not source or kind not in {"fact", "inference"}:
+            raise ValueError("key/source are required and kind must be 'fact' or 'inference'")
+        now = datetime.now(timezone.utc)
+        expires = now + timedelta(days=self.retention_days) if self.retention_days is not None else None
+        with self._connect() as db:
+            row = db.execute("SELECT MAX(version) AS version FROM memories WHERE key = ?", (key,)).fetchone()
+            version = int(row["version"] or 0) + 1
+            db.execute(
+                "INSERT INTO memories VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (key, version, value, source, kind, now.isoformat(),
+                 expires.isoformat() if expires else None, self._checksum(value)),
+            )
+        return MemoryRecord(key, value, source, kind, version, now, expires)
+
+    def get(self, key: str) -> MemoryRecord | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM memories WHERE key = ? ORDER BY version DESC LIMIT 1", (key,)
+            ).fetchone()
+        if row is None:
+            return None
+        if row["expires_at"] and datetime.fromisoformat(row["expires_at"]) <= datetime.now(timezone.utc):
+            return None
+        if self._checksum(row["value"]) != row["checksum"]:
+            raise IntegrityError(f"Memory {key!r} version {row['version']} failed checksum validation")
+        return MemoryRecord(
+            row["key"], row["value"], row["source"], row["kind"], row["version"],
+            datetime.fromisoformat(row["created_at"]),
+            datetime.fromisoformat(row["expires_at"]) if row["expires_at"] else None,
+        )
+
+    def versions(self, key: str) -> list[MemoryRecord]:
+        with self._connect() as db:
+            rows = db.execute("SELECT * FROM memories WHERE key = ? ORDER BY version", (key,)).fetchall()
+        records = []
+        for row in rows:
+            if self._checksum(row["value"]) != row["checksum"]:
+                raise IntegrityError(f"Memory {key!r} version {row['version']} failed checksum validation")
+            records.append(MemoryRecord(
+                row["key"], row["value"], row["source"], row["kind"], row["version"],
+                datetime.fromisoformat(row["created_at"]),
+                datetime.fromisoformat(row["expires_at"]) if row["expires_at"] else None,
+            ))
+        return records
+
+    def conflicts(self, key: str) -> bool:
+        values = {record.value for record in self.versions(key)}
+        return len(values) > 1
+
+    def consistency_measurement(self, key: str) -> Measurement | None:
+        records = self.versions(key)
+        if not records:
+            return None
+        counts = Counter(record.value for record in records)
+        score = max(counts.values()) / len(records)
+        return Measurement(
+            "memory.version_consistency", score, "fraction", f"memory:{key}",
+            "most_frequent_literal_value_versions / total_versions",
+            inputs=(("largest_value_count", max(counts.values())), ("version_count", len(records))),
+            sample_size=len(records),
+        )
+
+    def search(self, query: str, *, limit: int = 20) -> list[MemoryRecord]:
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT m.* FROM memories m
+                   JOIN (SELECT key, MAX(version) AS version FROM memories GROUP BY key) latest
+                   ON m.key=latest.key AND m.version=latest.version
+                   WHERE (m.value LIKE ? OR m.key LIKE ?)
+                   AND (m.expires_at IS NULL OR m.expires_at > ?)
+                   ORDER BY m.created_at DESC LIMIT ?""",
+                (f"%{query}%", f"%{query}%", datetime.now(timezone.utc).isoformat(), limit),
+            ).fetchall()
+        results = []
+        for row in rows:
+            if self._checksum(row["value"]) != row["checksum"]:
+                raise IntegrityError(f"Memory {row['key']!r} version {row['version']} failed checksum validation")
+            results.append(MemoryRecord(
+                row["key"], row["value"], row["source"], row["kind"], row["version"],
+                datetime.fromisoformat(row["created_at"]),
+                datetime.fromisoformat(row["expires_at"]) if row["expires_at"] else None,
+            ))
+        return results
+
+    def save_session(
+        self, session_id: str, state: dict[str, Any], *, actor: Actor | None = None,
+        approved: bool = False,
+    ) -> None:
+        if self._authorize:
+            self._authorize("memory.write", actor, approved)
+        if not session_id:
+            raise ValueError("session_id is required")
+        with self._connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO sessions VALUES (?, ?, ?, ?)",
+                (session_id, json.dumps(state, sort_keys=True), datetime.now(timezone.utc).isoformat(),
+                 self._checksum(json.dumps(state, sort_keys=True))),
+            )
+
+    def load_session(self, session_id: str) -> dict[str, Any] | None:
+        with self._connect() as db:
+            row = db.execute("SELECT payload, checksum FROM sessions WHERE session_id=?", (session_id,)).fetchone()
+        if row is None:
+            return None
+        if self._checksum(row["payload"]) != row["checksum"]:
+            raise IntegrityError(f"Session {session_id!r} failed checksum validation")
+        return json.loads(row["payload"])
+
+    @staticmethod
+    def context_drift(previous: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+        """Report changed keys and a simple changed-key ratio; not semantic drift detection."""
+        keys = set(previous) | set(current)
+        changed = sorted(
+            key for key in keys
+            if key not in previous or key not in current or previous[key] != current[key]
+        )
+        ratio = changed_fraction(previous, current)
+        return {
+            "changed_keys": changed,
+            "ratio": ratio,
+            "measurement": Measurement(
+                "memory.context_drift", ratio, "fraction", "memory.context_drift",
+                "changed_top_level_keys / union_of_keys; empty union = 0",
+                inputs=(("changed_keys", len(changed)), ("union_keys", len(keys))),
+                sample_size=len(keys),
+            ),
+        }
+
+    @staticmethod
+    def evaluate_retrieval(relevant_keys: set[str], retrieved: list[str]) -> dict[str, float | None]:
+        return retrieval_metrics(relevant_keys, retrieved)
+
+    def resource_measurement(self, key: str) -> Measurement | None:
+        records = self.versions(key)
+        if not records:
+            return None
+        size = serialized_size(to_jsonable(records))
+        return Measurement(
+            "memory.logical_serialized_size", float(size), "bytes", f"memory:{key}",
+            "UTF-8 bytes of canonical JSON version records; excludes SQLite/index overhead",
+            inputs=(("logical_bytes", size), ("version_count", len(records))),
+            sample_size=len(records),
+        )
+
+    def checkpoint(
+        self, name: str, state: dict[str, Any], *, actor: Actor | None = None,
+        approved: bool = False,
+    ) -> None:
+        if self._authorize:
+            self._authorize("memory.write", actor, approved)
+        payload = json.dumps(state, sort_keys=True, separators=(",", ":"))
+        with self._connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO checkpoints VALUES (?, ?, ?, ?)",
+                (name, payload, self._checksum(payload), datetime.now(timezone.utc).isoformat()),
+            )
+
+    def restore(self, name: str) -> dict[str, Any] | None:
+        with self._connect() as db:
+            row = db.execute("SELECT payload, checksum FROM checkpoints WHERE name = ?", (name,)).fetchone()
+        if row is None:
+            return None
+        if self._checksum(row["payload"]) != row["checksum"]:
+            raise IntegrityError(f"Checkpoint {name!r} failed checksum validation")
+        return json.loads(row["payload"])
+
+    def delete(self, key: str, *, actor: Actor | None = None, approved: bool = False) -> int:
+        if self._authorize:
+            self._authorize("memory.delete", actor, approved)
+        with self._connect() as db:
+            cursor = db.execute("DELETE FROM memories WHERE key = ?", (key,))
+            return cursor.rowcount
+
+    def purge_expired(self) -> int:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as db:
+            cursor = db.execute("DELETE FROM memories WHERE expires_at IS NOT NULL AND expires_at <= ?", (now,))
+            return cursor.rowcount

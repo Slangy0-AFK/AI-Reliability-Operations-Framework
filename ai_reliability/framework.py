@@ -1,0 +1,41 @@
+"""Composition root for independently usable framework components."""
+
+from pathlib import Path
+
+from .agents import AgentCoordinator
+from .audit import AuditLog
+from .config import FrameworkConfig
+from .cost import CostMeter, CostRates
+from .events import EventBus
+from .governance import GovernanceLedger
+from .memory import MemoryStore
+from .models import Actor
+from .observability import Metrics, Tracer
+from .registry import AdapterRegistry
+from .reliability import HealthRegistry
+from .security import PolicyEngine
+
+
+class ReliabilityFramework:
+    def __init__(self, config: FrameworkConfig | None = None, *, rates: CostRates | None = None) -> None:
+        self.config = config or FrameworkConfig()
+        root: Path = self.config.data_dir
+        root.mkdir(parents=True, exist_ok=True)
+        self.audit = AuditLog(root / "audit.jsonl", self.config.redact_fields)
+        self.policy = PolicyEngine(
+            self.config.allowed_tools, self.config.approval_required_tools, self.audit.record
+        )
+        self.events = EventBus()
+        self.adapters = AdapterRegistry()
+        def authorize_memory(action: str, actor: Actor | None, approved: bool) -> None:
+            self.policy.authorize(actor or Actor(""), action, approved=approved)
+
+        self.memory = MemoryStore(
+            root / "memory.sqlite3", self.config.retention_days, authorize=authorize_memory
+        )
+        self.agents = AgentCoordinator(root / "coordination.sqlite3", max_retries=self.config.max_retries)
+        self.governance = GovernanceLedger(root / "governance.sqlite3")
+        self.metrics = Metrics()
+        self.tracer = Tracer(self.metrics)
+        self.health = HealthRegistry()
+        self.costs = CostMeter(rates or CostRates())

@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+.ai-reliability/
+.pytest_cache/
+.coverage

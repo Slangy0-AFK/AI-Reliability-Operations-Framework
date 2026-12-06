@@ -1,0 +1,10 @@
+{
+  "data_dir": ".ai-reliability",
+  "retention_days": 90,
+  "allowed_tools": ["knowledge.search", "memory.write"],
+  "approval_required_tools": ["records.delete"],
+  "redact_fields": ["password", "token", "secret", "authorization"],
+  "max_retries": 2,
+  "circuit_failure_threshold": 3,
+  "circuit_reset_seconds": 30
+}
