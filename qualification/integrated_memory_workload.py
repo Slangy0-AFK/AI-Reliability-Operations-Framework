@@ -95,12 +95,18 @@ class IntegratedMemoryWorkload:
         checkpoint_authentication_key: bytes | None = None,
         integration_audit: Callable[[Mapping[str, Any], str], dict[str, Any]] | None = None,
         integration_audit_identity: str | None = None,
+        retrieval_distances: tuple[int, ...] | None = None,
     ) -> None:
         for name, value in (("steps", steps), ("retrieval_interval", retrieval_interval)):
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be a positive integer")
         if isinstance(distance_steps, bool) or not isinstance(distance_steps, int) or distance_steps < 0:
             raise ValueError("distance_steps must be a non-negative integer")
+        if retrieval_distances is not None and (
+            not isinstance(retrieval_distances, tuple) or not retrieval_distances
+            or any(type(distance) is not int or distance < 0 for distance in retrieval_distances)
+        ):
+            raise ValueError("retrieval_distances must be a non-empty tuple of non-negative integers")
         if not agent_id or not service_identity:
             raise ValueError("agent_id and service_identity are required")
         if not isinstance(propagate_events, bool):
@@ -122,6 +128,7 @@ class IntegratedMemoryWorkload:
         self.steps = steps
         self.interval = retrieval_interval
         self.distance = distance_steps
+        self.retrieval_distances = retrieval_distances
         self.agent_id = agent_id
         self.retriever = retriever
         self.audit = audit
@@ -138,6 +145,8 @@ class IntegratedMemoryWorkload:
             config["event_schema_version"] = 1
         if integration_audit is not None:
             config["integration_audit_identity"] = integration_audit_identity
+        if retrieval_distances is not None:
+            config["retrieval_distances"] = list(retrieval_distances)
         self.journal = QualificationJournal(
             self.directory / "journal.sqlite3", run_id, config, min_free_bytes=min_free_bytes,
             authentication_key=checkpoint_authentication_key,
@@ -157,6 +166,12 @@ class IntegratedMemoryWorkload:
         return f"item-{step}"
 
     def _retrieval_target(self, memory_step: int) -> tuple[str, int]:
+        if self.retrieval_distances is not None:
+            index = memory_step // self.interval - 1
+            distance = self.retrieval_distances[index % len(self.retrieval_distances)]
+            if distance >= memory_step:
+                raise ValueError(f"retrieval distance {distance} exceeds available history at step {memory_step}")
+            return ("current", memory_step) if distance == 0 else (self._key(memory_step - distance), memory_step - distance)
         if (memory_step // self.interval) % 2 == 0:
             return "current", memory_step
         target = max(1, memory_step - self.distance)
@@ -452,7 +467,7 @@ class IntegratedMemoryWorkload:
 
         result = self.journal.run_step(
             action_number, "framework", "Recall/RAG", "reconcile_retrieve",
-            {"memory_step": memory_step, "distance_steps": self.distance}, verify_and_checkpoint,
+            {"memory_step": memory_step, "distance_steps": memory_step - target}, verify_and_checkpoint,
             integration="Recall/RAG",
             resource_sampler=(lambda: self._resource_sample(supervisor)) if supervisor else None,
         )
@@ -497,6 +512,7 @@ class IntegratedMemoryWorkload:
                 supervisor.check()
             operation, memory_step = self._action(action_number)
             if operation == "retrieve":
+                _, target = self._retrieval_target(memory_step)
                 wait_started = time.monotonic()
                 self.audit.wait_for_capacity(self.agent_id, self.loop_wait_timeout_seconds, supervisor)
                 loop_wait_seconds = time.monotonic() - wait_started
@@ -509,7 +525,8 @@ class IntegratedMemoryWorkload:
                 function = lambda: self._write(memory_step)
             self.journal.run_step(
                 action_number, "framework", "memory" if operation == "write" else "Recall/RAG",
-                operation, {"memory_step": memory_step, "distance_steps": self.distance},
+                operation, {"memory_step": memory_step,
+                            "distance_steps": memory_step - target if operation == "retrieve" else self.distance},
                 function, integration="Recall/RAG" if operation == "retrieve" else None,
                 resource_sampler=(lambda: self._resource_sample(supervisor)) if supervisor else None,
             )

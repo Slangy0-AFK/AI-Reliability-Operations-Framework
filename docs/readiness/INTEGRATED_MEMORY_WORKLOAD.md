@@ -130,6 +130,14 @@ The wait occurs before the retrieval action and is not included in that
 action's journal duration; its elapsed time is stored in the retrieval
 checkpoint.
 
+For exact-key distance coverage, `--retrieval-distances 0 1000 4000` cycles
+through the supplied distances in memory writes; zero retrieves the current
+value. The selected distance must be smaller than the number of writes
+already completed, otherwise the run stops before sending the request rather
+than substituting a shorter distance. Distances are part of the immutable run
+configuration and are not model-token distances. This option does not add
+semantic questions or make this workload a complete qualification.
+
 To enable MathMesh auditing, also provide `--propagate-events`,
 `--checkpoint-key-file`, and `--mathmesh-service-pid`, with the local
 `RECALL_MATHMESH_BASE_URL`, `RECALL_MATHMESH_ADMIN_TOKEN`, and

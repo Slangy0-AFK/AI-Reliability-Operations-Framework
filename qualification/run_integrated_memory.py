@@ -50,6 +50,8 @@ def main() -> None:
     parser.add_argument("--steps", type=int, required=True)
     parser.add_argument("--retrieval-interval", type=int, required=True)
     parser.add_argument("--distance-steps", type=int, required=True)
+    parser.add_argument("--retrieval-distances", type=int, nargs="+",
+                        help="cycle exact retrieval distances in memory writes; zero retrieves the current value")
     parser.add_argument("--max-actions", type=int)
     parser.add_argument("--checkpoint-key-file", type=Path,
                         help="owner-only file containing at least 32 bytes for checkpoint authentication")
@@ -103,6 +105,7 @@ def main() -> None:
         checkpoint_authentication_key=key,
         integration_audit=mathmesh.record_integration_event if mathmesh is not None else None,
         integration_audit_identity=mathmesh_url,
+        retrieval_distances=tuple(args.retrieval_distances) if args.retrieval_distances is not None else None,
     )
     roots = [os.getpid(), args.service_pid]
     if args.mathmesh_service_pid is not None:

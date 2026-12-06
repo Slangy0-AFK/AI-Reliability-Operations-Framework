@@ -77,6 +77,25 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "configuration"):
             self.workload(steps=6)
 
+    def test_scheduled_distances_use_actual_positions_across_resume(self):
+        options = {"retrieval_distances": (0, 3)}
+        self.workload(**options).run(max_actions=3)
+        self.assertTrue(self.workload(**options).run()["complete"])
+        first = self.service.store.restore("qualification:run-1:result:3")
+        second = self.service.store.restore("qualification:run-1:result:6")
+        self.assertEqual((first["key"], first["distance_steps"]), ("current", 0))
+        self.assertEqual((second["key"], second["distance_steps"], second["target_step"]),
+                         ("item-1", 3, 1))
+        with self.assertRaisesRegex(ValueError, "configuration"):
+            self.workload(retrieval_distances=(0, 2))
+
+    def test_scheduled_distance_never_clamps_to_shorter_history(self):
+        workload = self.workload(retrieval_distances=(2,))
+        with self.assertRaisesRegex(ValueError, "exceeds available history"):
+            workload.run()
+        self.assertEqual(workload.journal.verify()["completed_step"], 2)
+        self.assertFalse(self.service.rows)
+
     def test_authenticated_workload_resumes_and_rejects_rewritten_checkpoint(self):
         key = b"k" * 32
         workload = self.workload(checkpoint_authentication_key=key)
