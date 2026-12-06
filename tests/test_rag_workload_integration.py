@@ -1,12 +1,17 @@
 import json
 import os
 import secrets
+import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from urllib.request import Request, urlopen
 
 from ai_reliability.memory import MemoryStore
 from ai_reliability.resource_supervisor import ResourceSupervisor
@@ -14,10 +19,60 @@ from qualification.integrated_memory_workload import IntegratedMemoryWorkload, S
 from qualification.live_services import _environment, _port, _ready, _request, _stop
 
 
+@contextmanager
+def disconnecting_proxy(upstream):
+    class Proxy(BaseHTTPRequestHandler):
+        dropped = False
+
+        def log_message(self, format, *args):
+            pass
+
+        def do_GET(self):
+            if self.path != "/health":
+                self.send_error(404)
+                return
+            with urlopen(upstream + "/health", timeout=5) as response:
+                body = response.read()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            if self.path != "/govern":
+                self.send_error(404)
+                return
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            request = Request(upstream + "/govern", data=body, method="POST",
+                              headers={"Content-Type": "application/json",
+                                       "Authorization": self.headers["Authorization"]})
+            with urlopen(request, timeout=30) as response:
+                result = response.read()
+            if not Proxy.dropped:
+                Proxy.dropped = True
+                self.close_connection = True
+                self.connection.shutdown(socket.SHUT_RDWR)
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(result)))
+            self.end_headers()
+            self.wfile.write(result)
+
+    server = HTTPServer(("127.0.0.1", 0), Proxy)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
 @unittest.skipUnless(os.environ.get("TEST_RAG_REPO"), "actual RAG checkout is not configured")
 class RagWorkloadIntegrationTests(unittest.TestCase):
     def test_backend_execution_is_verified_through_real_rag_and_recall(self):
-        from adapters.rag_adapter import DeterministicRAGAdapter
+        from adapters.rag_adapter import DeterministicRAGAdapter, RAGRequestOutcomeUnknown
 
         repository = Path(os.environ["TEST_RAG_REPO"]).resolve(strict=True)
         framework = Path(__file__).resolve().parents[1]
@@ -38,43 +93,51 @@ class RagWorkloadIntegrationTests(unittest.TestCase):
             base = f"http://127.0.0.1:{_port()}"
             log_path = root / "server.log"
             with log_path.open("w+") as log:
-                process = subprocess.Popen(
-                    [sys.executable, "-m", "uvicorn", "governor:app",
-                     "--host", "127.0.0.1", "--port", base.rsplit(":", 1)[1], "--no-access-log"],
-                    cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT,
-                )
+                def start_service():
+                    return subprocess.Popen(
+                        [sys.executable, "-m", "uvicorn", "governor:app",
+                         "--host", "127.0.0.1", "--port", base.rsplit(":", 1)[1], "--no-access-log"],
+                        cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT,
+                    )
+
+                process = start_service()
                 try:
                     _ready(process, base + "/health", log_path, (key, token))
                     headers = {"X-Operator-Key": key}
                     _request(base + "/admin/agent", data={"agent_id": "test-agent"}, headers=headers)
                     _request(base + "/admin/agent/credit",
                              data={"agent_id": "test-agent", "amount": 1}, headers=headers)
-                    adapter = DeterministicRAGAdapter(base, bearer_token=token)
-                    workload = IntegratedMemoryWorkload(
-                        root, "real-rag-integration", steps=2, retrieval_interval=2, distance_steps=1,
-                        agent_id="test-agent", service_identity=base, retriever=adapter,
-                        audit=SQLiteRagAudit(database), propagate_events=True, require_backend_execution=True,
-                        checkpoint_authentication_key=b"test-only-checkpoint-key-32-bytes",
-                    )
-                    with ResourceSupervisor(
-                        [os.getpid(), process.pid], disk_limits={root: 1024**3},
-                        min_available_memory_bytes=1024**3, max_tree_rss_bytes=512 * 1024**2,
-                    ) as supervisor, _environment({"RECALL_ALLOW_RAG_GOVERN": "1"}):
-                        governed_query = adapter.govern_query
-
-                        def discard_response(*args, **kwargs):
-                            governed_query(*args, **kwargs)
-                            raise ConnectionError("controlled response loss")
-
-                        with patch.object(adapter, "govern_query", side_effect=discard_response):
-                            with self.assertRaises(ConnectionError):
+                    with disconnecting_proxy(base) as proxy, _environment({"RECALL_ALLOW_RAG_GOVERN": "1"}):
+                        adapter = DeterministicRAGAdapter(proxy, bearer_token=token)
+                        workload = IntegratedMemoryWorkload(
+                            root, "real-rag-integration", steps=2, retrieval_interval=2, distance_steps=1,
+                            agent_id="test-agent", service_identity=proxy, retriever=adapter,
+                            audit=SQLiteRagAudit(database), propagate_events=True, require_backend_execution=True,
+                            checkpoint_authentication_key=b"test-only-checkpoint-key-32-bytes",
+                        )
+                        with ResourceSupervisor(
+                            [os.getpid(), process.pid], disk_limits={root: 1024**3},
+                            min_available_memory_bytes=1024**3, max_tree_rss_bytes=512 * 1024**2,
+                        ) as supervisor:
+                            with self.assertRaises(RAGRequestOutcomeUnknown):
                                 workload.run(supervisor=supervisor)
-                        recovery = workload.reconcile_failed_retrieval(supervisor=supervisor)
-                        self.assertEqual(recovery["error_type"], "ConnectionError")
-                        self.assertTrue(workload.run(supervisor=supervisor)["complete"])
-                        self.assertTrue(workload.run(supervisor=supervisor)["complete"])
-                    checkpoint = workload.memory.restore("qualification:real-rag-integration:result:3")
-                    self.assertEqual(checkpoint["execution"], {"retrieval": "backend", "generation": "backend"})
-                    self.assertTrue(adapter.health()["response"]["chain_valid"])
+                        _stop(process)
+                        process = start_service()
+                        _ready(process, base + "/health", log_path, (key, token))
+                        with ResourceSupervisor(
+                            [os.getpid(), process.pid], disk_limits={root: 1024**3},
+                            min_available_memory_bytes=1024**3, max_tree_rss_bytes=512 * 1024**2,
+                        ) as supervisor:
+                            recovery = workload.reconcile_failed_retrieval(supervisor=supervisor)
+                            self.assertEqual(recovery["error_type"], "RAGRequestOutcomeUnknown")
+                            self.assertTrue(workload.run(supervisor=supervisor)["complete"])
+                            self.assertTrue(workload.run(supervisor=supervisor)["complete"])
+                        checkpoint = workload.memory.restore("qualification:real-rag-integration:result:3")
+                        self.assertEqual(checkpoint["execution"], {"retrieval": "backend", "generation": "backend"})
+                        self.assertTrue(adapter.health()["response"]["chain_valid"])
+                        with sqlite3.connect(database) as db:
+                            self.assertEqual(db.execute(
+                                "SELECT COUNT(*) FROM log WHERE request_id=?", (checkpoint["request_id"],)
+                            ).fetchone()[0], 1)
                 finally:
                     _stop(process)

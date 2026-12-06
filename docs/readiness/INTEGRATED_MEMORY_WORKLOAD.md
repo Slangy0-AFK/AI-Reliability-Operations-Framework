@@ -43,6 +43,10 @@ intents without a recorded loop-wait duration also require manual handling.
 The RAG health check and database read are separate, non-atomic operations;
 the service and supplied audit database must actually correspond. A matching
 row proves neither exactly-once effects nor delivery to the original client.
+The RAG integration test additionally drops a real HTTP connection after the
+service has committed its response, restarts the service, and verifies
+audit-based recovery without a duplicate request. It uses extractive
+generation and does not demonstrate a disconnect during a database write.
 Without an authentication key, hashes are not authenticated. The separate
 databases are not a distributed transaction. Only clean interruption between
 actions resumes automatically.
