@@ -204,6 +204,13 @@ The questions currently cover synthetic marker sentences only, not relationships
 dates or general semantic understanding. Backend execution evidence alone does
 not prove live model inference. This mode does not establish the requested
 full multi-category qualification.
+`--grounded-300k-plan --steps 299950` selects 50 distributed retrieval
+actions and 299,950 write actions. Each supported category is scheduled once at
+action distances 2, 1,000, 4,000, 8,000, 16,000, 32,000, 64,000, 100,000,
+200,000 and 299,000. Distance 2 is a near-immediate control, not zero distance;
+update and negative-control distances are anchors as described above. The plan
+is not evidence that any action ran and does not provide the relationship, date,
+distractor or model-control checks required by the complete qualification.
 The test-only pretrained RAG adapter also supports
 `FRAMEWORK_RAG_RETRIEVAL_MODE=hybrid`: explicit `retrieve memory <key>`
 commands read the latest key version, while other queries use the existing

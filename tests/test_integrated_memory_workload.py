@@ -9,6 +9,7 @@ from pathlib import Path
 
 from ai_reliability.memory import MemoryStore
 from ai_reliability.errors import IntegrityError
+from qualification.grounded_questions import build_question, grounded_300k_plan
 from qualification.integrated_memory_workload import IntegratedMemoryWorkload, SQLiteRagAudit
 from qualification.run_integrated_memory import read_checkpoint_key
 
@@ -313,6 +314,20 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
             self.assertEqual(workload._action(action - distance), ("write", target))
             self.assertEqual(key, f"item-{target}")
             self.assertEqual(workload._distance_evidence(action, target)["distance_actions"], distance)
+
+    def test_grounded_300k_plan_is_accepted_by_workload(self):
+        plan, categories = grounded_300k_plan()
+        workload = self.workload(
+            steps=299950, retrieval_plan=plan, retrieval_categories=categories,
+            checkpoint_authentication_key=b"k" * 32, propagate_events=True, require_backend_execution=True,
+        )
+        self.assertEqual(workload._total_actions(), 300000)
+        for (action, distance), category in zip(plan, categories):
+            operation, current = workload._action(action)
+            _, target = workload._retrieval_target(action, current)
+            self.assertEqual(operation, "retrieve")
+            self.assertEqual(workload._action(action - distance), ("write", target))
+            self.assertEqual(build_question(category, target, current, workload._fact).category, category)
 
     def test_authenticated_workload_resumes_and_rejects_rewritten_checkpoint(self):
         key = b"k" * 32

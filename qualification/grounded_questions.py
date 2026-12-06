@@ -4,6 +4,37 @@ from dataclasses import dataclass
 from typing import Callable
 
 
+def grounded_300k_plan() -> tuple[tuple[tuple[int, int], ...], tuple[str, ...]]:
+    """Schedule each question type across the 300,000-action synthetic workload."""
+    total = 300_000
+    distances = (2, 1_000, 4_000, 8_000, 16_000, 32_000, 64_000, 100_000, 200_000, 299_000)
+    categories = ("exact", "paraphrased", "multi-fact", "updated-fact", "negative-control")
+    actions: set[int] = set()
+    required_writes: set[int] = set()
+    scheduled: list[tuple[int, int, str]] = []
+    for distance in reversed(distances):
+        earliest = distance + 1
+        for index, category in enumerate(categories, start=1):
+            desired = earliest + (total - earliest) * index // (len(categories) + 1)
+            # The target and, for two-fact questions, its next write must remain writes.
+            for action in range(desired, total + 1):
+                target = action - distance
+                needed = {target}
+                if category in {"multi-fact", "updated-fact"}:
+                    needed.add(target + 1)
+                if (action not in actions and action not in required_writes
+                        and not needed & actions and action not in needed):
+                    actions.add(action)
+                    required_writes.update(needed)
+                    scheduled.append((action, distance, category))
+                    break
+            else:
+                raise RuntimeError(f"cannot schedule {category} at distance {distance}")
+    scheduled.sort()
+    return tuple((action, distance) for action, distance, _ in scheduled), \
+        tuple(category for _, _, category in scheduled)
+
+
 @dataclass(frozen=True)
 class GroundedQuestion:
     category: str

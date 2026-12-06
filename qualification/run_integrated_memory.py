@@ -12,6 +12,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from ai_reliability.resource_supervisor import ResourceSupervisor
+from qualification.grounded_questions import grounded_300k_plan
 from qualification.integrated_memory_workload import IntegratedMemoryWorkload, SQLiteRagAudit
 
 
@@ -57,6 +58,8 @@ def main() -> None:
                            help="cycle exact journal-action distances to stored write actions")
     distances.add_argument("--retrieval-plan", type=Path,
                            help="JSON array of [retrieval action, action distance] pairs")
+    distances.add_argument("--grounded-300k-plan", action="store_true",
+                           help="schedule five synthetic question types at ten distances over 300,000 actions")
     parser.add_argument("--retrieval-categories", nargs="+",
                         choices=("exact", "paraphrased", "multi-fact", "updated-fact", "negative-control"),
                         help="one grounded question category per explicit retrieval-plan entry")
@@ -99,6 +102,11 @@ def main() -> None:
         raise RuntimeError("RECALL_ALLOW_RAG_GOVERN=1 is required for governed service writes")
     key = read_checkpoint_key(args.checkpoint_key_file) if args.checkpoint_key_file is not None else None
     plan = None
+    categories = tuple(args.retrieval_categories) if args.retrieval_categories is not None else None
+    if args.grounded_300k_plan:
+        if args.steps != 299950 or categories is not None:
+            parser.error("--grounded-300k-plan requires --steps 299950 and no --retrieval-categories")
+        plan, categories = grounded_300k_plan()
     if args.retrieval_plan is not None:
         with args.retrieval_plan.open("rb") as file:
             raw = file.read(262145)
@@ -141,7 +149,7 @@ def main() -> None:
         retrieval_action_distances=(tuple(args.retrieval_action_distances)
                                     if args.retrieval_action_distances is not None else None),
         retrieval_plan=plan,
-        retrieval_categories=tuple(args.retrieval_categories) if args.retrieval_categories is not None else None,
+        retrieval_categories=categories,
         record_action_distances=args.record_action_distances,
         require_backend_execution=args.require_backend_execution,
         require_retrieval_evidence=args.require_retrieval_evidence,

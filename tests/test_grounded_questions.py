@@ -1,9 +1,29 @@
 import unittest
 
-from qualification.grounded_questions import build_question, score_answer
+from qualification.grounded_questions import build_question, grounded_300k_plan, score_answer
 
 
 class GroundedQuestionTests(unittest.TestCase):
+    def test_qualification_plan_covers_all_distances_without_targeting_queries(self):
+        plan, categories = grounded_300k_plan()
+        self.assertEqual(len(plan), 50)
+        actions = {action for action, _ in plan}
+        self.assertEqual(len(actions), 50)
+        self.assertTrue(all(1 <= action <= 300000 for action in actions))
+        self.assertLess(min(actions), 60000)
+        self.assertGreater(max(actions), 299000)
+        distances = (2, 1000, 4000, 8000, 16000, 32000, 64000, 100000, 200000, 299000)
+        expected_categories = {"exact", "paraphrased", "multi-fact", "updated-fact", "negative-control"}
+        for distance in distances:
+            self.assertEqual({category for (_, d), category in zip(plan, categories) if d == distance},
+                             expected_categories)
+        for (action, distance), category in zip(plan, categories):
+            target = action - distance
+            self.assertGreater(target, 0)
+            self.assertNotIn(target, actions)
+            if category in {"multi-fact", "updated-fact"}:
+                self.assertNotIn(target + 1, actions)
+
     def test_scoring_is_exact_and_handles_missing_and_false_retrieval(self):
         fact = lambda step: f"Stored marker {step}."
         question = build_question("multi-fact", 1, 2, fact)
