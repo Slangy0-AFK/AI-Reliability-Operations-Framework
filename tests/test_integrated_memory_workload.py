@@ -188,6 +188,16 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
                          ["correct", "incorrect", "missing", "correct", "false_retrieval"])
         self.assertEqual([result["distance_kind"] for result in results],
                          ["target", "target", "target", "anchor", "anchor"])
+        self.assertTrue(all(result["retrieval_latency_seconds"] >= 0 for result in results))
+        report = self.workload(**options).retrieval_report()
+        self.assertTrue(report["complete"])
+        self.assertEqual(len(report["retrievals"]), 5)
+        groups = {item["category"]: item for item in report["groups"]}
+        self.assertEqual(groups["exact"]["exact_match_accuracy"], 1)
+        self.assertEqual(groups["paraphrased"]["incorrect"], 1)
+        self.assertEqual(groups["multi-fact"]["missing"], 1)
+        self.assertEqual(groups["negative-control"]["false_retrieval_rate"], 1)
+        self.assertEqual(groups["exact"]["client_request_latency"]["samples"], 1)
         self.assertTrue(self.workload(**options).run()["complete"])
         self.service.rows[results[0]["request_id"]][1]["answer"] = "tampered"
         with self.assertRaisesRegex(RuntimeError, "corrupt"):
@@ -208,8 +218,45 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         result = self.workload(**options).reconcile_pending_retrieval()
         self.assertEqual(result["outcome"], "correct")
         self.assertTrue(result["recovered_from_audit"])
+        self.assertIsNone(result["retrieval_latency_seconds"])
+        self.assertTrue(self.workload(**options).run()["complete"])
+        group = self.workload(**options).retrieval_report()["groups"][0]
+        self.assertEqual(group["response_source"], "audit_recovery")
+        self.assertIsNone(group["client_request_latency"])
+        self.assertEqual(len(self.service.rows), 1)
+
+    def test_grounded_saved_response_survives_interruption_before_journaling(self):
+        self.service = FakeGroundedService(self.root / "memory.sqlite3")
+        options = {
+            "steps": 2, "retrieval_plan": ((3, 2),), "retrieval_categories": ("exact",),
+            "checkpoint_authentication_key": b"k" * 32, "propagate_events": True,
+            "require_backend_execution": True,
+        }
+        workload = self.workload(**options)
+        workload.run(max_actions=2)
+        original = workload._retrieve(3, 2, 0)
+        recovered = self.workload(**options).reconcile_pending_retrieval()
+        self.assertEqual(recovered, original)
+        self.assertGreaterEqual(recovered["retrieval_latency_seconds"], 0)
         self.assertTrue(self.workload(**options).run()["complete"])
         self.assertEqual(len(self.service.rows), 1)
+
+    def test_grounded_legacy_checkpoint_without_latency_remains_resumable(self):
+        self.service = FakeGroundedService(self.root / "memory.sqlite3")
+        options = {
+            "steps": 2, "retrieval_plan": ((3, 2),), "retrieval_categories": ("exact",),
+            "checkpoint_authentication_key": b"k" * 32, "propagate_events": True,
+            "require_backend_execution": True,
+        }
+        workload = self.workload(**options)
+        workload.run(max_actions=2)
+        result = workload._retrieve(3, 2, 0)
+        del result["retrieval_latency_seconds"]
+        workload.memory.checkpoint("qualification:run-1:result:3", result)
+        self.assertEqual(self.workload(**options).reconcile_pending_retrieval(), result)
+        report = self.workload(**options).retrieval_report()
+        self.assertTrue(report["complete"])
+        self.assertIsNone(report["groups"][0]["client_request_latency"])
 
     def test_explicit_retrieval_plan_rejects_bad_targets_and_order(self):
         for plan in (((1, 1),), ((3, 2), (4, 1)), ((4, 3), (3, 2)),

@@ -180,7 +180,13 @@ question, expected answer, release decision and strict outcome. Held responses
 are recorded as missing; released unsupported answers to negative controls are
 false retrievals. Resume verifies the audit and authenticated checkpoints.
 Audit-reconstructed results are marked and cannot be treated as delivered live
-responses or live latency samples.
+responses or live latency samples. New client responses record request latency;
+earlier checkpoints and audit-recovered responses have no latency sample.
+`--retrieval-report` verifies completed grounded results and groups outcomes and
+client-request latency by category, operation distance, distance kind and
+response source. It reports exact string match, not semantic answer equivalence
+or fact-level precision/recall. The latency excludes gate wait, checkpoint,
+verification and integration-audit delivery, and is not full-workload latency.
 
 The reported distance for `updated-fact` is the anchor to a prior version, not
 the distance to the latest answer. A `negative-control` has no stored target;

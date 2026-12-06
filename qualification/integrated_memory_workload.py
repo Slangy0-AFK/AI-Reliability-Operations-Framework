@@ -388,8 +388,15 @@ class IntegratedMemoryWorkload:
 
     def _grounded_evidence(
         self, action_number: int, memory_step: int, wait: float, event: dict[str, Any],
-        decision: dict[str, Any], *, recovered: bool = False,
+        decision: dict[str, Any], *, latency: float | None, recovered: bool = False,
     ) -> dict[str, Any]:
+        if (recovered and latency is not None) or (
+            latency is not None and (
+                isinstance(latency, bool) or not isinstance(latency, (int, float))
+                or not math.isfinite(latency) or latency < 0
+            )
+        ) or (not recovered and latency is None):
+            raise RuntimeError("invalid grounded retrieval latency")
         question = self._question(action_number, memory_step)
         execution = decision.get("execution")
         if (not isinstance(execution, dict)
@@ -408,7 +415,7 @@ class IntegratedMemoryWorkload:
             "category": question.category, "query": question.query, "expected": list(question.expected),
             "answer": decision["answer"], "released": decision["released"], "reason": decision["reason"],
             "execution": execution, "outcome": score_answer(question, decision["released"], decision["answer"]),
-            "loop_wait_seconds": wait, "event": event,
+            "loop_wait_seconds": wait, "retrieval_latency_seconds": latency, "event": event,
         }
         if recovered:
             evidence["recovered_from_audit"] = True
@@ -594,10 +601,15 @@ class IntegratedMemoryWorkload:
                 if event is None or intent["loop_wait_seconds"] != wait:
                     raise RuntimeError(f"retrieval checkpoint {action_number} has inconsistent intent")
                 decision = self.audit.read_decision(request_id, self.agent_id, event)
+                recovered = saved.get("recovered_from_audit") is True
+                latency_present = "retrieval_latency_seconds" in saved
                 expected_question = self._grounded_evidence(
                     action_number, memory_step, wait, event, decision,
-                    recovered=saved.get("recovered_from_audit") is True,
+                    latency=saved.get("retrieval_latency_seconds") if latency_present else (None if recovered else 0),
+                    recovered=recovered,
                 )
+                if not latency_present:
+                    del expected_question["retrieval_latency_seconds"]
                 if saved != expected_question:
                     raise RuntimeError(f"retrieval checkpoint {action_number} is missing or corrupt")
                 continue
@@ -654,10 +666,12 @@ class IntegratedMemoryWorkload:
             intent_data["event"] = event
         self.memory.checkpoint(intent, intent_data)
         event_options = {"event": event} if event is not None else {}
+        retrieval_started = time.monotonic()
         result = self.retriever.govern_query(
             self.agent_id, question.query if question is not None else f"retrieve memory {key}", request_id,
             include_answer=True, timeout_seconds=120, **event_options,
         )
+        retrieval_latency = time.monotonic() - retrieval_started
         metadata = result.get("response_metadata", {})
         if question is not None:
             if (event is None or result.get("status") != "PASS" or result.get("event") != event
@@ -669,7 +683,9 @@ class IntegratedMemoryWorkload:
                     or decision["reason"] != metadata.get("reason")
                     or decision["execution"] != metadata.get("execution")):
                 raise RuntimeError(f"governed question response differs from audit at action {action_number}")
-            evidence = self._grounded_evidence(action_number, memory_step, loop_wait_seconds, event, decision)
+            evidence = self._grounded_evidence(
+                action_number, memory_step, loop_wait_seconds, event, decision, latency=retrieval_latency
+            )
             name = self._checkpoint_name(action_number, "result")
             self.memory.checkpoint(name, evidence)
             if self.memory.restore(name) != evidence:
@@ -720,7 +736,8 @@ class IntegratedMemoryWorkload:
                 raise RuntimeError("grounded retrieval event is missing")
             decision = self.audit.read_decision(request_id, self.agent_id, event)
             return self._grounded_evidence(
-                action_number, memory_step, intent["loop_wait_seconds"], event, decision, recovered=True
+                action_number, memory_step, intent["loop_wait_seconds"], event, decision,
+                latency=None, recovered=True
             ), event
         self._verify_release(request_id, self._fact(target), event)
 
@@ -744,7 +761,7 @@ class IntegratedMemoryWorkload:
             decision = self.audit.read_decision(evidence["request_id"], self.agent_id, event)
             if self._grounded_evidence(
                 evidence["action"], evidence["memory_step"], evidence["loop_wait_seconds"],
-                event, decision, recovered=True,
+                event, decision, latency=None, recovered=True,
             ) != evidence:
                 raise RuntimeError("grounded retrieval audit changed during recovery")
         else:
@@ -752,6 +769,19 @@ class IntegratedMemoryWorkload:
         name = self._checkpoint_name(evidence["action"], "result")
         saved = self.memory.restore(name)
         original = {key: value for key, value in evidence.items() if key != "recovered_from_audit"}
+        if self.retrieval_categories is not None and isinstance(saved, dict) and event is not None:
+            recovered = saved.get("recovered_from_audit") is True
+            latency_present = "retrieval_latency_seconds" in saved
+            expected = self._grounded_evidence(
+                evidence["action"], evidence["memory_step"], evidence["loop_wait_seconds"], event, decision,
+                latency=saved.get("retrieval_latency_seconds") if latency_present else (None if recovered else 0),
+                recovered=recovered,
+            )
+            if not latency_present:
+                del expected["retrieval_latency_seconds"]
+            if saved != expected:
+                raise RuntimeError("existing retrieval checkpoint differs from audit recovery")
+            return saved
         if saved is not None and saved not in (evidence, original):
             raise RuntimeError("existing retrieval checkpoint differs from audit recovery")
         if saved is None:
@@ -843,6 +873,60 @@ class IntegratedMemoryWorkload:
             "tree_cpu_percent_one_core": sample.tree_cpu_percent_one_core,
             "host_available_memory_bytes": sample.host_available_memory_bytes,
             "disk_free_bytes": dict(sample.disk_free_bytes),
+        }
+
+    def retrieval_report(self) -> dict[str, Any]:
+        """Report verified grounded results, separating audit recovery from client latency."""
+        if self.retrieval_categories is None:
+            raise RuntimeError("grounded retrieval is not configured")
+        state = self.journal.verify()
+        self._check_failed_actions()
+        self._verify_memory(state["completed_step"])
+        if self.retriever.health().get("status") != "PASS":
+            raise RuntimeError("RAG audit chain health check failed")
+        self._verify_completed_retrievals(state["completed_step"])
+        results = []
+        groups: dict[tuple[str, int, str, str], list[dict[str, Any]]] = {}
+        for action in self._planned_actions:
+            if action > state["completed_step"]:
+                break
+            result = self.memory.restore(self._checkpoint_name(action, "result"))
+            if not isinstance(result, dict):
+                raise RuntimeError(f"retrieval checkpoint {action} is missing")
+            source = "audit_recovery" if result.get("recovered_from_audit") is True else "client_response"
+            group = (result["category"], result["distance_actions"], result["distance_kind"], source)
+            groups.setdefault(group, []).append(result)
+            results.append(result)
+        summaries = []
+        for (category, distance, kind, source), items in sorted(groups.items()):
+            counts = {name: sum(item["outcome"] == name for item in items)
+                      for name in ("correct", "incorrect", "missing", "false_retrieval")}
+            latencies = sorted(item["retrieval_latency_seconds"] for item in items
+                               if item.get("retrieval_latency_seconds") is not None)
+            latency = None
+            if latencies:
+                latency = {
+                    "samples": len(latencies), "mean_seconds": sum(latencies) / len(latencies),
+                    "p50_seconds": latencies[math.ceil(0.50 * len(latencies)) - 1],
+                    "p95_seconds": latencies[math.ceil(0.95 * len(latencies)) - 1],
+                    "p99_seconds": latencies[math.ceil(0.99 * len(latencies)) - 1],
+                }
+            summaries.append({
+                "category": category, "distance_actions": distance, "distance_kind": kind,
+                "response_source": source, "queries": len(items), **counts,
+                "exact_match_accuracy": counts["correct"] / len(items) if category != "negative-control" else None,
+                "missing_rate": counts["missing"] / len(items),
+                "false_retrieval_rate": counts["false_retrieval"] / len(items)
+                if category == "negative-control" else None,
+                "recall": None, "precision": None,
+                "client_request_latency": latency,
+            })
+        return {
+            **state, "total_actions": self._total_actions(), "complete": state["completed_step"] == self._total_actions(),
+            "retrievals": results, "groups": summaries,
+            "provenance": "RAG backend execution is recorded per result; model execution is not independently established",
+            "latency_scope": "client governed request only; excludes capacity wait, verification and audit delivery",
+            "precision_recall_scope": "not measurable: RAG does not expose retrieved source identities",
         }
 
     def run(self, *, max_actions: int | None = None, supervisor: StopCheck | None = None) -> dict[str, Any]:

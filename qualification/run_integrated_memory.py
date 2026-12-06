@@ -73,6 +73,8 @@ def main() -> None:
                                 help="check an unjournaled lost response against the audit; do not resend it")
     reconciliation.add_argument("--reconcile-failed-retrieval", action="store_true",
                                 help="authenticate recovery of a journaled failed retrieval without resending")
+    reconciliation.add_argument("--retrieval-report", action="store_true",
+                                help="verify and report grounded retrieval results without running new actions")
     parser.add_argument("--loop-wait-timeout-seconds", type=float, default=330)
     parser.add_argument("--min-free-bytes", type=int, default=2 * 1024**3)
     parser.add_argument("--min-available-memory-bytes", type=int, default=4 * 1024**3)
@@ -172,6 +174,8 @@ def main() -> None:
             print(json.dumps(workload.reconcile_pending_retrieval(supervisor=supervisor), indent=2))
         elif args.reconcile_failed_retrieval:
             print(json.dumps(workload.reconcile_failed_retrieval(supervisor=supervisor), indent=2))
+        elif args.retrieval_report:
+            print(json.dumps(workload.retrieval_report(), indent=2))
         else:
             print(json.dumps(workload.run(max_actions=args.max_actions, supervisor=supervisor), indent=2))
 
