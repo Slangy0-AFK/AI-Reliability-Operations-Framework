@@ -263,6 +263,15 @@ To enable MathMesh auditing, also provide `--propagate-events`,
 provide the idempotent `recordIntegrationAudit` endpoint; an older service is
 not retry-safe. Its PID is also caller-supplied, and monitoring the Node
 service does not automatically monitor a separate PostgreSQL process.
+With a MathMesh revision supporting full-snapshot verification and a Recall
+revision exposing `verify_full_audit`, `--verify-mathmesh-full-chain` checks the
+complete MathMesh ledger after a completed workload. When combined with
+`--measure-run`, the scan is included in segment wall time and its response is
+authenticated in the segment checkpoint. The scan is not run for a partial
+segment, may take substantial time and cannot be cancelled by the cooperative
+guard during an in-flight HTTP call. It does not independently anchor the
+ledger or prove each local receipt remains present after a whole-snapshot
+rollback.
 
 `--stability-repository /path/to/System-Stability-Toolkit` with
 `--checkpoint-key-file` runs the real toolkit's workload advisory at each

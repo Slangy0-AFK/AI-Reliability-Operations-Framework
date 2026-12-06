@@ -9,6 +9,7 @@ import stat
 import sys
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -92,6 +93,7 @@ def read_checkpoint_key(path: Path) -> bytes:
 
 def measured_workload(
     workload: IntegratedMemoryWorkload, supervisor: ResourceSupervisor, *, max_actions: int | None,
+    full_audit: Callable[[], dict] | None = None,
 ) -> dict:
     if not workload.authenticated:
         raise ValueError("measured workload segments require authenticated checkpoints")
@@ -108,8 +110,14 @@ def measured_workload(
     if workload.memory.restore(f"{prefix}:start") != start_evidence:
         raise RuntimeError("workload measurement start checkpoint verification failed")
     returned = False
+    audit_result = None
     try:
         result = workload.run(max_actions=max_actions, supervisor=supervisor)
+        if full_audit is not None and result["complete"]:
+            supervisor.check()
+            audit_result = full_audit()
+            result["mathmesh_full_audit"] = audit_result
+            supervisor.check()
         returned = True
     finally:
         error = sys.exc_info()[1]
@@ -123,10 +131,12 @@ def measured_workload(
             "status": "returned" if returned else "exception",
             "error_type": type(error).__name__ if error is not None else None,
             "resources": supervisor.summary(),
-            "boundary": "workload run including validation, gate waits and integration audit delivery; "
-                        "excludes service setup and preflight",
+            "boundary": "workload run including validation, gate waits, integration audit delivery and "
+                        "requested full audit; excludes service setup and preflight",
             "resource_boundary": "supervisor lifetime, including preflight; sampled selected process trees",
         }
+        if audit_result is not None:
+            evidence["mathmesh_full_audit"] = audit_result
         workload.memory.checkpoint(f"{prefix}:end", evidence)
         if workload.memory.restore(f"{prefix}:end") != evidence:
             raise RuntimeError("workload measurement checkpoint verification failed")
@@ -144,6 +154,8 @@ def main() -> None:
     parser.add_argument("--service-pid", type=int, required=True)
     parser.add_argument("--mathmesh-service-pid", type=int,
                         help="include the local MathMesh service in the monitored audit path")
+    parser.add_argument("--verify-mathmesh-full-chain", action="store_true",
+                        help="verify the complete MathMesh audit snapshot after a completed workload")
     parser.add_argument("--stability-repository", type=Path,
                         help="run the actual toolkit advisory and persist a preflight checkpoint")
     parser.add_argument("--run-id", required=True)
@@ -215,6 +227,11 @@ def main() -> None:
         key is None or args.reconcile_pending_retrieval or args.reconcile_failed_retrieval or args.retrieval_report
     ):
         parser.error("--measure-run requires a checkpoint key and cannot be used with reconciliation or reporting")
+    if args.verify_mathmesh_full_chain and (
+        args.mathmesh_service_pid is None or args.reconcile_pending_retrieval
+        or args.reconcile_failed_retrieval or args.retrieval_report
+    ):
+        parser.error("--verify-mathmesh-full-chain requires MathMesh and a workload execution")
     stability = args.stability_repository.resolve(strict=True) if args.stability_repository is not None else None
     stability_identity = (f"{stability}:{hashlib.sha256((stability / 'crash_fix.py').read_bytes()).hexdigest()}"
                           if stability is not None else None)
@@ -316,8 +333,13 @@ def main() -> None:
         elif args.retrieval_report:
             result = workload.retrieval_report()
         else:
-            result = (measured_workload(workload, supervisor, max_actions=args.max_actions)
+            full_audit = mathmesh.verify_full_audit if args.verify_mathmesh_full_chain and mathmesh else None
+            result = (measured_workload(workload, supervisor, max_actions=args.max_actions, full_audit=full_audit)
                       if args.measure_run else workload.run(max_actions=args.max_actions, supervisor=supervisor))
+            if not args.measure_run and full_audit is not None and result["complete"]:
+                supervisor.check()
+                result["mathmesh_full_audit"] = full_audit()
+                supervisor.check()
         if advice is not None:
             result["stability_preflight"] = advice
         print(json.dumps(result, indent=2))

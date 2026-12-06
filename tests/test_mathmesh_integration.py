@@ -136,7 +136,15 @@ class MathMeshIntegrationTests(unittest.TestCase):
             chain = _request(base + "/api/functions/verifyAuditChain", headers=headers, data={})
             self.assertTrue(chain["ok"])
             self.assertEqual(chain["checked"], 4)
+            full_chain = _request(base + "/api/functions/verifyAuditChain", headers=headers,
+                                  data={"full": True, "page_size": 2})
+            self.assertTrue(full_chain["ok"])
+            self.assertEqual((full_chain["scope"], full_chain["checked"]), ("full_snapshot", 4))
+            with _environment(env):
+                self.assertEqual(adapter.verify_full_audit()["response"]["checked"], 4)
             _request(base + "/api/entities/AuditLog/delete", headers=headers, data={"id": rows[0]["id"]})
+            with _environment(env), self.assertRaisesRegex(RuntimeError, "verification found"):
+                adapter.verify_full_audit()
             with _environment(env), self.assertRaises(IntegrationAuditOutcomeUnknown):
                 adapter.record_integration_event(event, "synthetic")
             rows = _request(base + "/api/entities/AuditLog/filter", headers=headers,

@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 from ai_reliability.memory import MemoryStore
 from ai_reliability.errors import IntegrityError, IntegrationError
@@ -461,6 +462,36 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "authenticated checkpoints"):
                 measured_workload(workload, supervisor, max_actions=1)
         self.assertEqual(workload.journal.verify()["completed_step"], 0)
+
+    def test_measurement_includes_full_audit_only_after_completion(self):
+        workload = self.workload(checkpoint_authentication_key=b"k" * 32)
+        audit = Mock(return_value={"status": "PASS", "response": {"checked": 7}})
+        with ResourceSupervisor([os.getpid()], disk_limits={self.root: 0},
+                                max_tree_rss_bytes=1024**3) as supervisor:
+            partial = measured_workload(workload, supervisor, max_actions=3, full_audit=audit)
+        self.assertFalse(partial["complete"])
+        audit.assert_not_called()
+        with ResourceSupervisor([os.getpid()], disk_limits={self.root: 0},
+                                max_tree_rss_bytes=1024**3) as supervisor:
+            result = measured_workload(workload, supervisor, max_actions=None, full_audit=audit)
+        self.assertTrue(result["complete"])
+        audit.assert_called_once_with()
+        self.assertEqual(result["measurement_segment"]["mathmesh_full_audit"], audit.return_value)
+
+    def test_measurement_records_audit_failure_as_exception(self):
+        workload = self.workload(checkpoint_authentication_key=b"k" * 32)
+        audit = Mock(side_effect=RuntimeError("audit failed"))
+        with ResourceSupervisor([os.getpid()], disk_limits={self.root: 0},
+                                max_tree_rss_bytes=1024**3) as supervisor:
+            with self.assertRaisesRegex(RuntimeError, "audit failed"):
+                measured_workload(workload, supervisor, max_actions=None, full_audit=audit)
+        with sqlite3.connect(workload.memory.path) as db:
+            name = db.execute(
+                "SELECT name FROM checkpoints WHERE name LIKE 'qualification:run-1:measurement:%:end'"
+            ).fetchone()[0]
+        segment = workload.memory.restore(name)
+        self.assertEqual((segment["status"], segment["error_type"]), ("exception", "RuntimeError"))
+        self.assertNotIn("mathmesh_full_audit", segment)
 
     def test_interrupted_measurement_is_recorded_without_fabricated_completion(self):
         workload = self.workload(checkpoint_authentication_key=b"k" * 32)
