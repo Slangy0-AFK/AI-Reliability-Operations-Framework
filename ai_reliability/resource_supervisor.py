@@ -134,6 +134,13 @@ class ResourceSupervisor:
         self._lock = threading.Lock()
         self._reason: str | None = None
         self._latest: ResourceSample | None = None
+        self._sample_count = 0
+        self._peak_rss = 0
+        self._cpu_sum = 0.0
+        self._cpu_count = 0
+        self._cpu_peak: float | None = None
+        self._min_host_memory: int | None = None
+        self._min_disk: dict[str, int] = {}
         self._thread: threading.Thread | None = None
         self._started = False
 
@@ -145,6 +152,18 @@ class ResourceSupervisor:
     def latest_sample(self) -> ResourceSample | None:
         with self._lock:
             return self._latest
+
+    def summary(self) -> dict[str, object]:
+        """Return sampled maxima and averages, including periods between actions."""
+        with self._lock:
+            return {
+                "sample_count": self._sample_count,
+                "peak_tree_rss_bytes": self._peak_rss if self._sample_count else None,
+                "mean_tree_cpu_percent_one_core": self._cpu_sum / self._cpu_count if self._cpu_count else None,
+                "peak_tree_cpu_percent_one_core": self._cpu_peak,
+                "min_host_available_memory_bytes": self._min_host_memory,
+                "min_disk_free_bytes": dict(self._min_disk),
+            }
 
     def _sample(self) -> ResourceSample:
         processes = _processes()
@@ -197,6 +216,17 @@ class ResourceSupervisor:
             sample = self._sample()
             with self._lock:
                 self._latest = sample
+                self._sample_count += 1
+                self._peak_rss = max(self._peak_rss, sample.tree_rss_bytes)
+                self._min_host_memory = (sample.host_available_memory_bytes if self._min_host_memory is None
+                                         else min(self._min_host_memory, sample.host_available_memory_bytes))
+                for path, free in sample.disk_free_bytes.items():
+                    self._min_disk[path] = min(self._min_disk.get(path, free), free)
+                if sample.tree_cpu_percent_one_core is not None:
+                    self._cpu_sum += sample.tree_cpu_percent_one_core
+                    self._cpu_count += 1
+                    self._cpu_peak = (sample.tree_cpu_percent_one_core if self._cpu_peak is None
+                                      else max(self._cpu_peak, sample.tree_cpu_percent_one_core))
             if sample.host_available_memory_bytes < self._min_memory:
                 self._latch("host available memory below limit")
             elif any(sample.disk_free_bytes[path] < limit for path, limit in self._disk_limits.items()):

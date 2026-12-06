@@ -83,6 +83,21 @@ with each journal action. A stop detected during an in-flight call cannot
 cancel it safely. Sampling can miss transient or reparented children, shared
 RSS can be counted more than once, and containers or separately launched
 services must be monitored explicitly. This is not a hard cgroup limit.
+Supply `--additional-service-pid` for separately launched database or other
+service processes that must be included in the sampled trees.
+
+`--measure-run` requires authenticated checkpoints and records a start and end
+measurement segment around `workload.run`. Its wall time includes journal
+validation, gate waits, retrieval and integration-audit delivery, but excludes
+service startup and CLI preflight. Resource summaries cover the supervisor's
+entire sampled lifetime, including preflight, and report sampled peak process
+tree RSS, sample-average and peak CPU, minimum host-available RAM and minimum
+disk free space. These samples can miss transient peaks and do not provide
+container hard limits. An exception records an exception segment; a hard
+process loss can leave a start without an end and must not be counted as a
+completed measurement. Segments alone do not establish a matched baseline,
+account for downtime between restarts, or prevent rollback of a complete older
+snapshot.
 
 ## Reproduce the bounded live probe
 

@@ -12,7 +12,7 @@ from ai_reliability.errors import IntegrityError, IntegrationError
 from ai_reliability.resource_supervisor import ResourceSupervisor
 from qualification.grounded_questions import build_question, grounded_300k_plan
 from qualification.integrated_memory_workload import IntegratedMemoryWorkload, SQLiteRagAudit
-from qualification.run_integrated_memory import read_checkpoint_key, stability_preflight
+from qualification.run_integrated_memory import measured_workload, read_checkpoint_key, stability_preflight
 
 
 class FakeService:
@@ -440,6 +440,43 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
             db.execute("UPDATE checkpoints SET payload='{}' WHERE name='qualification:run-1:result:3'")
         with self.assertRaises(IntegrityError):
             resumed.run()
+
+    def test_measurement_segments_persist_timing_and_resource_samples(self):
+        workload = self.workload(checkpoint_authentication_key=b"k" * 32)
+        with ResourceSupervisor([os.getpid()], disk_limits={self.root: 0},
+                                max_tree_rss_bytes=1024**3) as supervisor:
+            result = measured_workload(workload, supervisor, max_actions=3)
+        segment = result["measurement_segment"]
+        prefix = f"qualification:run-1:measurement:{segment['segment_id']}"
+        self.assertEqual(workload.memory.restore(f"{prefix}:end"), segment)
+        self.assertEqual(workload.memory.restore(f"{prefix}:start")["start_step"], 0)
+        self.assertEqual((segment["status"], segment["end_step"]), ("returned", 3))
+        self.assertGreater(segment["wall_seconds"], 0)
+        self.assertGreaterEqual(segment["resources"]["sample_count"], 1)
+
+    def test_measurement_requires_authenticated_checkpoints(self):
+        workload = self.workload()
+        with ResourceSupervisor([os.getpid()], disk_limits={self.root: 0},
+                                max_tree_rss_bytes=1024**3) as supervisor:
+            with self.assertRaisesRegex(ValueError, "authenticated checkpoints"):
+                measured_workload(workload, supervisor, max_actions=1)
+        self.assertEqual(workload.journal.verify()["completed_step"], 0)
+
+    def test_interrupted_measurement_is_recorded_without_fabricated_completion(self):
+        workload = self.workload(checkpoint_authentication_key=b"k" * 32)
+        self.service.interrupt = True
+        with ResourceSupervisor([os.getpid()], disk_limits={self.root: 0},
+                                max_tree_rss_bytes=1024**3) as supervisor:
+            with self.assertRaises(KeyboardInterrupt):
+                measured_workload(workload, supervisor, max_actions=None)
+        with sqlite3.connect(workload.memory.path) as db:
+            names = [row[0] for row in db.execute(
+                "SELECT name FROM checkpoints WHERE name LIKE 'qualification:run-1:measurement:%:end'"
+            )]
+        self.assertEqual(len(names), 1)
+        segment = workload.memory.restore(names[0])
+        self.assertEqual((segment["status"], segment["error_type"], segment["end_step"]),
+                         ("exception", "KeyboardInterrupt", 2))
 
     @unittest.skipUnless(os.environ.get("TEST_STABILITY_TOOLKIT_REPO"), "real toolkit checkout not configured")
     def test_real_stability_advice_is_checkpointed_and_bound_to_run(self):

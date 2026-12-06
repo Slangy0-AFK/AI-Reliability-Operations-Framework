@@ -308,6 +308,7 @@ class IntegratedMemoryWorkload:
         self.propagate_events = propagate_events
         self.integration_audit = integration_audit
         self._checkpoint_authentication_key = checkpoint_authentication_key
+        self.authenticated = checkpoint_authentication_key is not None
         config = {
             "schema": 1, "steps": steps, "retrieval_interval": retrieval_interval,
             "distance_steps": distance_steps, "agent_id": agent_id,

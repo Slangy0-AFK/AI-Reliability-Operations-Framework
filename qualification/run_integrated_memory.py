@@ -7,8 +7,10 @@ import json
 import os
 import stat
 import sys
+import time
 import uuid
 from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.error import HTTPError, URLError
@@ -88,6 +90,50 @@ def read_checkpoint_key(path: Path) -> bytes:
         os.close(fd)
 
 
+def measured_workload(
+    workload: IntegratedMemoryWorkload, supervisor: ResourceSupervisor, *, max_actions: int | None,
+) -> dict:
+    if not workload.authenticated:
+        raise ValueError("measured workload segments require authenticated checkpoints")
+    initial = workload.journal.verify()
+    segment_id = str(uuid.uuid4())
+    prefix = f"qualification:{workload.run_id}:measurement:{segment_id}"
+    started_at = datetime.now(timezone.utc).isoformat()
+    started = time.monotonic()
+    start_evidence = {
+        "run_id": workload.run_id, "segment_id": segment_id, "started_at": started_at,
+        "start_step": initial["completed_step"], "start_head_hash": initial["head_hash"],
+    }
+    workload.memory.checkpoint(f"{prefix}:start", start_evidence)
+    if workload.memory.restore(f"{prefix}:start") != start_evidence:
+        raise RuntimeError("workload measurement start checkpoint verification failed")
+    returned = False
+    try:
+        result = workload.run(max_actions=max_actions, supervisor=supervisor)
+        returned = True
+    finally:
+        error = sys.exc_info()[1]
+        final = workload.journal.verify()
+        evidence = {
+            "run_id": workload.run_id, "segment_id": segment_id, "started_at": started_at,
+            "ended_at": datetime.now(timezone.utc).isoformat(),
+            "wall_seconds": time.monotonic() - started,
+            "start_step": initial["completed_step"], "start_head_hash": initial["head_hash"],
+            "end_step": final["completed_step"], "end_head_hash": final["head_hash"],
+            "status": "returned" if returned else "exception",
+            "error_type": type(error).__name__ if error is not None else None,
+            "resources": supervisor.summary(),
+            "boundary": "workload run including validation, gate waits and integration audit delivery; "
+                        "excludes service setup and preflight",
+            "resource_boundary": "supervisor lifetime, including preflight; sampled selected process trees",
+        }
+        workload.memory.checkpoint(f"{prefix}:end", evidence)
+        if workload.memory.restore(f"{prefix}:end") != evidence:
+            raise RuntimeError("workload measurement checkpoint verification failed")
+    result["measurement_segment"] = evidence
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test-only", action="store_true", required=True)
@@ -124,6 +170,8 @@ def main() -> None:
     parser.add_argument("--record-action-distances", action="store_true",
                         help="also record retrieval distance in journal actions")
     parser.add_argument("--max-actions", type=int)
+    parser.add_argument("--measure-run", action="store_true",
+                        help="persist an authenticated wall-time and sampled-resource segment")
     parser.add_argument("--checkpoint-key-file", type=Path,
                         help="owner-only file containing at least 32 bytes for checkpoint authentication")
     parser.add_argument("--propagate-events", action="store_true")
@@ -144,6 +192,8 @@ def main() -> None:
     parser.add_argument("--min-free-bytes", type=int, default=2 * 1024**3)
     parser.add_argument("--min-available-memory-bytes", type=int, default=4 * 1024**3)
     parser.add_argument("--max-tree-rss-bytes", type=int, required=True)
+    parser.add_argument("--additional-service-pid", type=int, action="append", default=[],
+                        help="include an additional local service or database process in resource monitoring")
     args = parser.parse_args()
     url = urlsplit(args.rag_url)
     if (url.scheme != "http" or url.hostname != "127.0.0.1" or not url.port
@@ -161,6 +211,10 @@ def main() -> None:
     if os.environ.get("RECALL_ALLOW_RAG_GOVERN") != "1":
         raise RuntimeError("RECALL_ALLOW_RAG_GOVERN=1 is required for governed service writes")
     key = read_checkpoint_key(args.checkpoint_key_file) if args.checkpoint_key_file is not None else None
+    if args.measure_run and (
+        key is None or args.reconcile_pending_retrieval or args.reconcile_failed_retrieval or args.retrieval_report
+    ):
+        parser.error("--measure-run requires a checkpoint key and cannot be used with reconciliation or reporting")
     stability = args.stability_repository.resolve(strict=True) if args.stability_repository is not None else None
     stability_identity = (f"{stability}:{hashlib.sha256((stability / 'crash_fix.py').read_bytes()).hexdigest()}"
                           if stability is not None else None)
@@ -224,6 +278,7 @@ def main() -> None:
     roots = [os.getpid(), args.service_pid]
     if args.mathmesh_service_pid is not None:
         roots.append(args.mathmesh_service_pid)
+    roots.extend(args.additional_service_pid)
     with ResourceSupervisor(
         roots, disk_limits={args.state_dir: args.min_free_bytes, audit.path: args.min_free_bytes},
         min_available_memory_bytes=args.min_available_memory_bytes,
@@ -261,7 +316,8 @@ def main() -> None:
         elif args.retrieval_report:
             result = workload.retrieval_report()
         else:
-            result = workload.run(max_actions=args.max_actions, supervisor=supervisor)
+            result = (measured_workload(workload, supervisor, max_actions=args.max_actions)
+                      if args.measure_run else workload.run(max_actions=args.max_actions, supervisor=supervisor))
         if advice is not None:
             result["stability_preflight"] = advice
         print(json.dumps(result, indent=2))

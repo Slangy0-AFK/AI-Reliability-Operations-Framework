@@ -18,6 +18,20 @@ def sample(*, rss=100, cpu=None, memory=1000, disk=1000):
 
 
 class ResourceSupervisorTests(unittest.TestCase):
+    def test_summary_covers_samples_between_actions(self):
+        supervisor = ResourceSupervisor([1], disk_limits={".": 0})
+        with patch.object(supervisor, "_sample", side_effect=[
+            sample(rss=100, memory=1000, disk=900), sample(rss=250, cpu=50, memory=700, disk=800),
+            sample(rss=120, cpu=150, memory=900, disk=850),
+        ]):
+            for _ in range(3):
+                supervisor._observe()
+        self.assertEqual(supervisor.summary(), {
+            "sample_count": 3, "peak_tree_rss_bytes": 250,
+            "mean_tree_cpu_percent_one_core": 100.0, "peak_tree_cpu_percent_one_core": 150,
+            "min_host_available_memory_bytes": 700, "min_disk_free_bytes": {".": 800},
+        })
+
     def test_tree_accounting_overlapping_roots_and_new_child(self):
         supervisor = ResourceSupervisor([10, 11], disk_limits={".": 0})
         first = {
