@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import stat
 import sys
 import time
@@ -110,22 +111,47 @@ def verify_full_audit(
     return audit
 
 
+def state_storage_bytes(directory: Path) -> int:
+    total = 0
+    for name in ("memory.sqlite3", "journal.sqlite3", "integration-outbox.sqlite3"):
+        for suffix in ("", "-wal", "-shm"):
+            path = directory / (name + suffix)
+            if path.exists():
+                total += path.stat().st_size
+    return total
+
+
 def measured_workload(
     workload: IntegratedMemoryWorkload, supervisor: ResourceSupervisor, *, max_actions: int | None,
     full_audit: Callable[[], dict] | None = None, verify_grounded: bool = False,
+    measurement_controls: dict | None = None, preflight_checkpoint: str | None = None,
 ) -> dict:
     if not workload.authenticated:
         raise ValueError("measured workload segments require authenticated checkpoints")
     if verify_grounded and workload.retrieval_categories is None:
         raise ValueError("grounded result verification requires grounded questions")
     initial = workload.journal.verify()
+    machine = {
+        "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+        "system": platform.system(), "machine": platform.machine(), "kernel": platform.release(),
+        "cpu_affinity": sorted(os.sched_getaffinity(0)), "python_version": platform.python_version(),
+        "storage_device": workload.directory.stat().st_dev,
+        "thread_settings": {name: os.environ.get(name) for name in (
+            "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "TOKENIZERS_PARALLELISM",
+        )},
+    }
     segment_id = str(uuid.uuid4())
     prefix = f"qualification:{workload.run_id}:measurement:{segment_id}"
     started_at = datetime.now(timezone.utc).isoformat()
     started = time.monotonic()
+    initial_storage = state_storage_bytes(workload.directory)
     start_evidence = {
         "run_id": workload.run_id, "segment_id": segment_id, "started_at": started_at,
         "start_step": initial["completed_step"], "start_head_hash": initial["head_hash"],
+        "monotonic_start_seconds": started, "machine": machine, "run_config": workload.measurement_config,
+        "measurement_controls": measurement_controls,
+        "state_storage_start_bytes": initial_storage,
+        "preflight_checkpoint": preflight_checkpoint,
     }
     workload.memory.checkpoint(f"{prefix}:start", start_evidence)
     if workload.memory.restore(f"{prefix}:start") != start_evidence:
@@ -150,10 +176,17 @@ def measured_workload(
     finally:
         error = sys.exc_info()[1]
         final = workload.journal.verify()
+        ended = time.monotonic()
         evidence = {
             "run_id": workload.run_id, "segment_id": segment_id, "started_at": started_at,
             "ended_at": datetime.now(timezone.utc).isoformat(),
-            "wall_seconds": time.monotonic() - started,
+            "wall_seconds": ended - started,
+            "monotonic_start_seconds": started, "monotonic_end_seconds": ended,
+            "machine": machine, "run_config": workload.measurement_config,
+            "measurement_controls": measurement_controls,
+            "state_storage_start_bytes": initial_storage,
+            "state_storage_end_bytes": state_storage_bytes(workload.directory),
+            "preflight_checkpoint": preflight_checkpoint,
             "start_step": initial["completed_step"], "start_head_hash": initial["head_hash"],
             "end_step": final["completed_step"], "end_head_hash": final["head_hash"],
             "status": "returned" if returned else "exception",
@@ -375,7 +408,16 @@ def main() -> None:
                     raise RuntimeError("MathMesh full audit is not configured")
                 full_audit = lambda: mathmesh.verify_full_audit(run_id=workload.run_id)
             result = (measured_workload(workload, supervisor, max_actions=args.max_actions, full_audit=full_audit,
-                                        verify_grounded=args.verify_grounded_results)
+                                        verify_grounded=args.verify_grounded_results,
+                                        measurement_controls={
+                                            "min_free_bytes": args.min_free_bytes,
+                                            "min_available_memory_bytes": args.min_available_memory_bytes,
+                                            "max_tree_rss_bytes": args.max_tree_rss_bytes,
+                                            "loop_wait_timeout_seconds": args.loop_wait_timeout_seconds,
+                                            "full_audit": args.verify_mathmesh_full_chain,
+                                            "verify_grounded": args.verify_grounded_results,
+                                            "additional_service_count": len(args.additional_service_pid),
+                                        }, preflight_checkpoint=advice["checkpoint"] if advice is not None else None)
                       if args.measure_run else workload.run(max_actions=args.max_actions, supervisor=supervisor))
             if not args.measure_run and full_audit is not None and result["complete"]:
                 result["mathmesh_full_audit"] = verify_full_audit(workload, result, supervisor, full_audit)

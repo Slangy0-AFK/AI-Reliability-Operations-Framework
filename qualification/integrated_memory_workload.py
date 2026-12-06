@@ -339,6 +339,7 @@ class IntegratedMemoryWorkload:
             config["stability_identity"] = stability_identity
         if require_model_evidence:
             config["require_model_evidence"] = True
+        self.measurement_config = config
         self.journal = QualificationJournal(
             self.directory / "journal.sqlite3", run_id, config, min_free_bytes=min_free_bytes,
             authentication_key=checkpoint_authentication_key,

@@ -103,6 +103,37 @@ memory and audited retrievals after completion, include that work in segment
 wall time, print the full retrieval report and authenticate its SHA-256 in the
 segment checkpoint. This does not turn incorrect or missing answers into
 passes, and partial segments do not produce a completed retrieval report.
+New measurement checkpoints also bind the run configuration, boot ID, CPU
+affinity, thread settings, monotonic endpoints and sampled SQLite state sizes.
+The SQLite sizes cover only the framework's local memory, journal and outbox
+files and their sidecars, not RAG or PostgreSQL storage.
+
+`qualification/compare_integrated_workloads.py` can compare two completed
+grounded runs from their authenticated checkpoints and saved final JSON
+outputs:
+
+```sh
+python -m qualification.compare_integrated_workloads \
+  --baseline-state /path/to/baseline-state --baseline-output /path/to/baseline.json \
+  --baseline-key-file /path/to/baseline.key \
+  --optimized-state /path/to/optimized-state --optimized-output /path/to/optimized.json \
+  --optimized-key-file /path/to/optimized.key
+```
+
+Both runs must use the 300K plan, identical configuration, host and monitored
+resource controls, matching interruption boundaries, full MathMesh audit
+verification and grounded result verification. The baseline uses
+`FRAMEWORK_RAG_DECODE_MODE=replay-equivalent`, which recomputes model prefixes
+live; the optimized mode uses `cached` per-request KV decoding, not cached
+answers. Every planned query must have a correct live answer, matching
+retrieved content, model provenance and token counts. The comparator rejects
+missing segment endpoints, nonidentical sources and audit-recovered responses.
+It includes measured restart gaps in wall time. It reports a **candidate**
+speedup only: service PID/endpoint ownership and complete environment
+equivalence are not independently attested, model evidence is backend-reported,
+and whole-store rollback still needs an independent anchor. The 20x
+qualification status therefore remains blocked even if the numeric candidate
+speedup exceeds the target.
 
 ## Reproduce the bounded live probe
 
