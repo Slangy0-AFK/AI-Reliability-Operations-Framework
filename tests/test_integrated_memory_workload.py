@@ -1,4 +1,5 @@
 import sqlite3
+import os
 import json
 import tempfile
 import time
@@ -6,7 +7,9 @@ import unittest
 from pathlib import Path
 
 from ai_reliability.memory import MemoryStore
+from ai_reliability.errors import IntegrityError
 from qualification.integrated_memory_workload import IntegratedMemoryWorkload, SQLiteRagAudit
+from qualification.run_integrated_memory import read_checkpoint_key
 
 
 class FakeService:
@@ -74,6 +77,76 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "configuration"):
             self.workload(steps=6)
 
+    def test_authenticated_workload_resumes_and_rejects_rewritten_checkpoint(self):
+        key = b"k" * 32
+        workload = self.workload(checkpoint_authentication_key=key)
+        workload.run(max_actions=3)
+        with self.assertRaisesRegex(ValueError, "requires"):
+            self.workload()
+        resumed = self.workload(checkpoint_authentication_key=key)
+        self.assertEqual(resumed.journal.verify()["completed_step"], 3)
+        self.assertIsNotNone(resumed.memory.restore("qualification:run-1:result:3"))
+        with self.assertRaises(IntegrityError):
+            self.service.store.restore("qualification:run-1:result:3")
+        with sqlite3.connect(self.root / "memory.sqlite3") as db:
+            db.execute("UPDATE checkpoints SET payload='{}' WHERE name='qualification:run-1:result:3'")
+        with self.assertRaises(IntegrityError):
+            resumed.run()
+
+    def test_mathmesh_outbox_retries_completed_action_before_resuming(self):
+        stored = {}
+        attempts = []
+
+        def audit(event, details):
+            event_id = event["event_id"]
+            previous = stored.get(event_id)
+            stored[event_id] = (dict(event), details)
+            attempts.append(event_id)
+            if len(attempts) == 1:
+                raise ConnectionError("controlled response loss")
+            return {"status": "PASS", "response": {
+                "ok": True, "protocol": "mathmesh-integration-audit-v1",
+                "event_id": event_id, "seq": len(stored),
+                "rowHash": "b" * 64, "replayed": previous is not None,
+            }}
+
+        options = {
+            "checkpoint_authentication_key": b"k" * 32, "propagate_events": True,
+            "integration_audit": audit, "integration_audit_identity": "test-service",
+        }
+        with self.assertRaises(ConnectionError):
+            self.workload(**options).run(max_actions=1)
+        self.assertEqual(self.workload(**options).journal.verify()["completed_step"], 1)
+        result = self.workload(**options).run()
+        self.assertTrue(result["complete"])
+        self.assertEqual(len(stored), 7)
+        self.assertEqual(attempts[0], attempts[1])
+        rag_events = [record[2] for record in self.service.rows.values()]
+        self.assertTrue(all(stored[event["event_id"]][0] == event for event in rag_events))
+        with self.assertRaisesRegex(ValueError, "configuration"):
+            self.workload(**{**options, "integration_audit_identity": "different"})
+        with sqlite3.connect(self.root / "integration-outbox.sqlite3") as db:
+            db.execute("DELETE FROM integration_outbox WHERE event_id=?", (attempts[0],))
+        with self.assertRaisesRegex(RuntimeError, "missing completed actions"):
+            self.workload(**options).run()
+
+    def test_checkpoint_key_file_rejects_unsafe_permissions_and_symlinks(self):
+        path = self.root / "key"
+        path.write_bytes(b"k" * 32)
+        os.chmod(path, 0o600)
+        self.assertEqual(read_checkpoint_key(path), b"k" * 32)
+        os.chmod(path, 0o644)
+        with self.assertRaises(PermissionError):
+            read_checkpoint_key(path)
+        os.chmod(path, 0o600)
+        link = self.root / "link"
+        link.symlink_to(path)
+        with self.assertRaises(OSError):
+            read_checkpoint_key(link)
+        path.write_bytes(b"short")
+        with self.assertRaises(ValueError):
+            read_checkpoint_key(path)
+
     def test_resume_rejects_lost_memory_and_missing_audit(self):
         self.workload().run(max_actions=3)
         self.service.rows.clear()
@@ -124,6 +197,33 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         self.assertEqual(payload["action"], "reconcile_retrieve")
         self.assertTrue(self.workload(propagate_events=True).run()["complete"])
         self.assertEqual(len(self.service.rows), 2)
+
+    def test_reconciliation_requires_original_outbox_event_before_journaling(self):
+        def audit(event, details):
+            return {"status": "PASS", "response": {
+                "ok": True, "protocol": "mathmesh-integration-audit-v1",
+                "event_id": event["event_id"], "seq": 1,
+                "rowHash": "b" * 64, "replayed": False,
+            }}
+
+        options = {
+            "checkpoint_authentication_key": b"k" * 32, "propagate_events": True,
+            "integration_audit": audit, "integration_audit_identity": "test-service",
+        }
+        self.service.interrupt_after_write = True
+        with self.assertRaises(KeyboardInterrupt):
+            self.workload(**options).run(max_actions=3)
+        workload = self.workload(**options)
+        intent = workload.memory.restore("qualification:run-1:intent:3")
+        event_id = intent["event"]["event_id"]
+        pending = workload.outbox.get(event_id)
+        with sqlite3.connect(workload.outbox.path) as db:
+            db.execute("DELETE FROM integration_outbox WHERE event_id=?", (event_id,))
+        with self.assertRaisesRegex(RuntimeError, "differs from integration audit intent"):
+            workload.reconcile_pending_retrieval()
+        self.assertEqual(workload.journal.verify()["completed_step"], 2)
+        workload.outbox.enqueue(pending["event"], pending["details"])
+        self.assertTrue(workload.reconcile_pending_retrieval()["recovered_from_audit"])
 
     def test_reconciliation_missing_audit_does_not_advance_or_retry(self):
         self.service.interrupt = True

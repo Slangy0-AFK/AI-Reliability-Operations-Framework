@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -19,6 +20,20 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def read_checkpoint_key(path: Path) -> bytes:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise PermissionError("checkpoint key must be an owner-only regular file owned by the current user")
+        key = os.read(fd, 4097)
+        if not 32 <= len(key) <= 4096:
+            raise ValueError("checkpoint key must contain 32 to 4096 bytes")
+        return key
+    finally:
+        os.close(fd)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test-only", action="store_true", required=True)
@@ -27,6 +42,8 @@ def main() -> None:
     parser.add_argument("--recall-repository", type=Path, required=True)
     parser.add_argument("--rag-url", required=True)
     parser.add_argument("--service-pid", type=int, required=True)
+    parser.add_argument("--mathmesh-service-pid", type=int,
+                        help="include the local MathMesh service in the monitored audit path")
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--agent-id", required=True)
     parser.add_argument("--agent-token-env", default="RECALL_RAG_AGENT_TOKEN")
@@ -34,6 +51,8 @@ def main() -> None:
     parser.add_argument("--retrieval-interval", type=int, required=True)
     parser.add_argument("--distance-steps", type=int, required=True)
     parser.add_argument("--max-actions", type=int)
+    parser.add_argument("--checkpoint-key-file", type=Path,
+                        help="owner-only file containing at least 32 bytes for checkpoint authentication")
     parser.add_argument("--propagate-events", action="store_true")
     parser.add_argument("--reconcile-pending-retrieval", action="store_true",
                         help="check a lost response against the audit; do not resend it")
@@ -57,6 +76,22 @@ def main() -> None:
     adapter = DeterministicRAGAdapter(args.rag_url, bearer_token=token)
     if os.environ.get("RECALL_ALLOW_RAG_GOVERN") != "1":
         raise RuntimeError("RECALL_ALLOW_RAG_GOVERN=1 is required for governed service writes")
+    key = read_checkpoint_key(args.checkpoint_key_file) if args.checkpoint_key_file is not None else None
+    mathmesh = None
+    mathmesh_url = None
+    if args.mathmesh_service_pid is not None:
+        if key is None or not args.propagate_events:
+            raise ValueError("MathMesh integration requires --checkpoint-key-file and --propagate-events")
+        mathmesh_url = os.environ.get("RECALL_MATHMESH_BASE_URL", "").rstrip("/")
+        endpoint = urlsplit(mathmesh_url)
+        if (endpoint.scheme != "http" or endpoint.hostname != "127.0.0.1" or not endpoint.port
+                or endpoint.username is not None or endpoint.password is not None
+                or endpoint.path not in ("", "/") or endpoint.query or endpoint.fragment):
+            raise ValueError("MathMesh test service must use a loopback HTTP URL with a port")
+        if not os.environ.get("RECALL_MATHMESH_ADMIN_TOKEN") or os.environ.get("RECALL_ALLOW_REMOTE_AUDIT_WRITES") != "1":
+            raise RuntimeError("MathMesh admin token and remote audit write opt-in are required")
+        from adapters.mathmesh_adapter import MathMeshAdapter
+        mathmesh = MathMeshAdapter(None)
     args.state_dir.mkdir(parents=True, exist_ok=True)
     audit = SQLiteRagAudit(args.rag_audit_db)
     workload = IntegratedMemoryWorkload(
@@ -65,16 +100,23 @@ def main() -> None:
         service_identity=f"{args.rag_url.rstrip('/')}|{audit.path}", retriever=adapter, audit=audit,
         min_free_bytes=args.min_free_bytes, loop_wait_timeout_seconds=args.loop_wait_timeout_seconds,
         propagate_events=args.propagate_events,
+        checkpoint_authentication_key=key,
+        integration_audit=mathmesh.record_integration_event if mathmesh is not None else None,
+        integration_audit_identity=mathmesh_url,
     )
+    roots = [os.getpid(), args.service_pid]
+    if args.mathmesh_service_pid is not None:
+        roots.append(args.mathmesh_service_pid)
     with ResourceSupervisor(
-        [os.getpid(), args.service_pid], disk_limits={args.state_dir: args.min_free_bytes,
-                                                       audit.path: args.min_free_bytes},
+        roots, disk_limits={args.state_dir: args.min_free_bytes, audit.path: args.min_free_bytes},
         min_available_memory_bytes=args.min_available_memory_bytes,
         max_tree_rss_bytes=args.max_tree_rss_bytes,
     ) as supervisor:
         adapter.health()
         if adapter.readiness()["status"] != "PASS":
             raise RuntimeError("RAG service is not ready")
+        if mathmesh is not None and mathmesh.health()["status"] != "PASS":
+            raise RuntimeError("MathMesh service is not ready")
         unauthorized = Request(
             args.rag_url.rstrip("/") + "/govern",
             data=json.dumps({"agent_id": "qualification-auth-probe",

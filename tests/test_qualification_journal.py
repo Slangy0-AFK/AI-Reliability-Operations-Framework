@@ -1,4 +1,5 @@
 import os
+import hashlib
 import json
 import sqlite3
 import subprocess
@@ -79,6 +80,45 @@ class QualificationJournalTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "free-space"):
             other.run_step(1, "framework", "math", "check", {}, lambda: 1)
         self.assertEqual(other.verify()["completed_step"], 0)
+
+    def test_authenticated_checkpoint_rejects_rewritten_chain_and_missing_keys(self):
+        key = b"k" * 32
+        journal = QualificationJournal(self.path, "authenticated", {"workload": 1}, authentication_key=key)
+        journal.run_step(1, "framework", "memory", "write", {}, lambda: 1)
+        self.assertEqual(QualificationJournal(
+            self.path, "authenticated", {"workload": 1}, authentication_key=key
+        ).verify()["completed_step"], 1)
+        for supplied in (None, b"x" * 32):
+            with self.subTest(key_present=supplied is not None), self.assertRaises(ValueError):
+                QualificationJournal(self.path, "authenticated", {"workload": 1}, authentication_key=supplied)
+        with sqlite3.connect(self.path) as db:
+            previous, payload = db.execute(
+                "SELECT previous_hash, payload FROM qualification_actions WHERE run_id='authenticated' AND step=1"
+            ).fetchone()
+            payload = payload.replace('"status":"PASS"', '"status":"FAIL"')
+            forged_hash = hashlib.sha256((previous + payload).encode()).hexdigest()
+            db.execute("UPDATE qualification_actions SET payload=?, row_hash=? WHERE run_id='authenticated'",
+                       (payload, forged_hash))
+            db.execute("UPDATE qualification_runs SET head_hash=? WHERE run_id='authenticated'", (forged_hash,))
+        with self.assertRaisesRegex(ValueError, "authentication"):
+            journal.verify()
+        with self.assertRaisesRegex(ValueError, "authentication"):
+            journal.run_step(2, "framework", "memory", "write", {}, lambda: self.fail("unsafe execution"))
+
+    def test_authenticated_journal_does_not_upgrade_unsigned_runs_or_ignore_missing_tags(self):
+        key = b"k" * 32
+        QualificationJournal(self.path, "unsigned", {})
+        with self.assertRaisesRegex(ValueError, "not configured"):
+            QualificationJournal(self.path, "unsigned", {}, authentication_key=key)
+        QualificationJournal(self.path, "signed", {}, authentication_key=key)
+        with sqlite3.connect(self.path) as db:
+            db.execute("DELETE FROM qualification_authenticated_heads WHERE run_id='signed'")
+        with self.assertRaisesRegex(ValueError, "requires"):
+            QualificationJournal(self.path, "signed", {})
+        with self.assertRaisesRegex(ValueError, "no authenticated checkpoint"):
+            QualificationJournal(self.path, "signed", {}, authentication_key=key)
+        with self.assertRaises(ValueError):
+            QualificationJournal(self.path, "new", {}, authentication_key=b"short")
 
     def test_interrupted_transaction_does_not_skip_or_duplicate_step(self):
         journal = QualificationJournal(self.path, "run-1", {})

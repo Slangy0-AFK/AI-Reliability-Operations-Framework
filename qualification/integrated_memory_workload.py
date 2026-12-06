@@ -8,8 +8,9 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Callable, Mapping, Protocol
 
+from ai_reliability.integration_outbox import IntegrationOutbox
 from ai_reliability.memory import MemoryStore
 from ai_reliability.qualification_journal import QualificationJournal
 from ai_reliability.resource_supervisor import ResourceSample
@@ -91,6 +92,9 @@ class IntegratedMemoryWorkload:
         distance_steps: int, agent_id: str, service_identity: str,
         retriever: GovernedRetrieval, audit: RagAudit, min_free_bytes: int = 0,
         loop_wait_timeout_seconds: float = 330, propagate_events: bool = False,
+        checkpoint_authentication_key: bytes | None = None,
+        integration_audit: Callable[[Mapping[str, Any], str], dict[str, Any]] | None = None,
+        integration_audit_identity: str | None = None,
     ) -> None:
         for name, value in (("steps", steps), ("retrieval_interval", retrieval_interval)):
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -101,6 +105,13 @@ class IntegratedMemoryWorkload:
             raise ValueError("agent_id and service_identity are required")
         if not isinstance(propagate_events, bool):
             raise ValueError("propagate_events must be a boolean")
+        if integration_audit is not None and (
+            not callable(integration_audit) or not propagate_events or checkpoint_authentication_key is None
+            or not isinstance(integration_audit_identity, str) or not integration_audit_identity
+        ):
+            raise ValueError("integration audit requires a sender, identity, event propagation and checkpoint key")
+        if integration_audit is None and integration_audit_identity is not None:
+            raise ValueError("integration audit identity requires a sender")
         if (isinstance(loop_wait_timeout_seconds, bool)
                 or not isinstance(loop_wait_timeout_seconds, (int, float))
                 or not math.isfinite(loop_wait_timeout_seconds) or loop_wait_timeout_seconds <= 0):
@@ -116,6 +127,7 @@ class IntegratedMemoryWorkload:
         self.audit = audit
         self.loop_wait_timeout_seconds = loop_wait_timeout_seconds
         self.propagate_events = propagate_events
+        self.integration_audit = integration_audit
         config = {
             "schema": 1, "steps": steps, "retrieval_interval": retrieval_interval,
             "distance_steps": distance_steps, "agent_id": agent_id,
@@ -124,10 +136,17 @@ class IntegratedMemoryWorkload:
         }
         if propagate_events:
             config["event_schema_version"] = 1
+        if integration_audit is not None:
+            config["integration_audit_identity"] = integration_audit_identity
         self.journal = QualificationJournal(
-            self.directory / "journal.sqlite3", run_id, config, min_free_bytes=min_free_bytes
+            self.directory / "journal.sqlite3", run_id, config, min_free_bytes=min_free_bytes,
+            authentication_key=checkpoint_authentication_key,
         )
-        self.memory = MemoryStore(self.directory / "memory.sqlite3", retention_days=None)
+        self.memory = MemoryStore(self.directory / "memory.sqlite3", retention_days=None,
+                                  checkpoint_authentication_key=checkpoint_authentication_key)
+        self.outbox = (IntegrationOutbox(self.directory / "integration-outbox.sqlite3",
+                                         checkpoint_authentication_key)
+                       if integration_audit is not None and checkpoint_authentication_key is not None else None)
 
     @staticmethod
     def _fact(step: int) -> str:
@@ -159,6 +178,61 @@ class IntegratedMemoryWorkload:
             "correlation_id": request_id, "occurred_at": timestamp,
             "source": "framework", "action": "memory.retrieve",
         }
+
+    def _integration_event(self, action_number: int, operation: str) -> dict[str, Any]:
+        if self.outbox is None:
+            raise RuntimeError("integration audit is not configured")
+        request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{self.run_id}:{action_number}"))
+        event_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{self.run_id}:event:{action_number}"))
+        saved = self.outbox.get(event_id)
+        timestamp = (saved["event"]["occurred_at"] if saved is not None else
+                     datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
+        event = self._event(action_number, request_id, timestamp)
+        event["action"] = f"memory.{operation}"
+        details = json.dumps({"run_id": self.run_id, "action_number": action_number}, sort_keys=True,
+                             separators=(",", ":"))
+        self.outbox.enqueue(event, details)
+        return event
+
+    def _deliver_completed_audits(self, completed: int, supervisor: StopCheck | None) -> None:
+        if self.outbox is None or self.integration_audit is None:
+            return
+        seen: set[int] = set()
+        pending = []
+        for item in self.outbox.entries():
+            try:
+                details = json.loads(item["details"])
+                number = details["action_number"]
+                if (set(details) != {"run_id", "action_number"} or details["run_id"] != self.run_id
+                        or type(number) is not int or number < 1 or number > completed + 1 or number in seen):
+                    raise ValueError
+                operation, _ = self._action(number)
+                event = item["event"]
+                timestamp = event["occurred_at"]
+                parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                if parsed.tzinfo is None or parsed.utcoffset() != timezone.utc.utcoffset(parsed):
+                    raise ValueError
+                request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{self.run_id}:{number}"))
+                expected = self._event(number, request_id, timestamp)
+                expected["action"] = f"memory.{operation}"
+                if item["event"] != expected:
+                    raise ValueError
+                seen.add(number)
+                if item["receipt"] is None:
+                    pending.append((number, event["event_id"]))
+                elif number > completed:
+                    raise ValueError
+            except (AttributeError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+                raise RuntimeError("integration audit outbox contains an invalid event") from None
+        if len(seen) < completed or any(number not in seen for number in range(1, completed + 1)):
+            raise RuntimeError("integration audit outbox is missing completed actions")
+        if len(pending) > 1:
+            raise RuntimeError("integration audit outbox has multiple pending actions")
+        for number, event_id in pending:
+            if number <= completed:
+                if supervisor is not None:
+                    supervisor.check()
+                self.outbox.deliver(event_id, self.integration_audit)
 
     def _checked_intent(
         self, action_number: int, request_id: str, *, require_wait: bool,
@@ -274,7 +348,8 @@ class IntegratedMemoryWorkload:
         return {"memory_step": memory_step, "key": key, "version": records[0].version,
                 "current_version": records[1].version}
 
-    def _retrieve(self, action_number: int, memory_step: int, loop_wait_seconds: float) -> dict[str, Any]:
+    def _retrieve(self, action_number: int, memory_step: int, loop_wait_seconds: float,
+                  integration_event: dict[str, Any] | None = None) -> dict[str, Any]:
         key, target = self._retrieval_target(memory_step)
         request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{self.run_id}:{action_number}"))
         intent = self._checkpoint_name(action_number, "intent")
@@ -284,7 +359,9 @@ class IntegratedMemoryWorkload:
                        "loop_wait_seconds": loop_wait_seconds}
         event = None
         if self.propagate_events:
-            event = self._event(action_number, request_id, datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
+            event = integration_event or self._event(
+                action_number, request_id, datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            )
             intent_data["event"] = event
         self.memory.checkpoint(intent, intent_data)
         event_options = {"event": event} if event is not None else {}
@@ -325,11 +402,18 @@ class IntegratedMemoryWorkload:
             raise RuntimeError("the next journal action is not a pending retrieval")
         self._verify_memory(completed)
         self._verify_completed_retrievals(completed)
+        self._deliver_completed_audits(completed, supervisor)
         action_number = completed + 1
         memory_step = self._action(action_number)[1]
         key, target = self._retrieval_target(memory_step)
         request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{self.run_id}:{action_number}"))
         intent, event = self._checked_intent(action_number, request_id, require_wait=True)
+        if self.outbox is not None:
+            if event is None:
+                raise RuntimeError("reconciled retrieval event is missing")
+            saved_event = self.outbox.get(event["event_id"])
+            if saved_event is None or saved_event["event"] != event or saved_event["receipt"] is not None:
+                raise RuntimeError("reconciled retrieval event differs from integration audit intent")
         if supervisor is not None:
             supervisor.check()
         if self.retriever.health().get("status") != "PASS":
@@ -372,6 +456,8 @@ class IntegratedMemoryWorkload:
             integration="Recall/RAG",
             resource_sampler=(lambda: self._resource_sample(supervisor)) if supervisor else None,
         )
+        if self.outbox is not None and self.integration_audit is not None and event is not None:
+            self.outbox.deliver(event["event_id"], self.integration_audit)
         self.journal.verify()
         return result
 
@@ -404,6 +490,7 @@ class IntegratedMemoryWorkload:
             raise RuntimeError("journal exceeds configured workload")
         self._verify_memory(completed)
         self._verify_completed_retrievals(completed)
+        self._deliver_completed_audits(completed, supervisor)
         end = total_actions if max_actions is None else min(total_actions, completed + max_actions)
         for action_number in range(completed + 1, end + 1):
             if supervisor is not None:
@@ -413,8 +500,12 @@ class IntegratedMemoryWorkload:
                 wait_started = time.monotonic()
                 self.audit.wait_for_capacity(self.agent_id, self.loop_wait_timeout_seconds, supervisor)
                 loop_wait_seconds = time.monotonic() - wait_started
-                function = lambda: self._retrieve(action_number, memory_step, loop_wait_seconds)
+                integration_event = (self._integration_event(action_number, operation)
+                                     if self.outbox is not None else None)
+                function = lambda: self._retrieve(action_number, memory_step, loop_wait_seconds, integration_event)
             else:
+                integration_event = (self._integration_event(action_number, operation)
+                                     if self.outbox is not None else None)
                 function = lambda: self._write(memory_step)
             self.journal.run_step(
                 action_number, "framework", "memory" if operation == "write" else "Recall/RAG",
@@ -422,6 +513,8 @@ class IntegratedMemoryWorkload:
                 function, integration="Recall/RAG" if operation == "retrieve" else None,
                 resource_sampler=(lambda: self._resource_sample(supervisor)) if supervisor else None,
             )
+            if self.outbox is not None and self.integration_audit is not None and integration_event is not None:
+                self.outbox.deliver(integration_event["event_id"], self.integration_audit)
         state = self.journal.verify()
         return {
             **state, "total_actions": total_actions, "complete": state["completed_step"] == total_actions,

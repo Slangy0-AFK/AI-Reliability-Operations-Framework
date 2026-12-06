@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import json
 import re
 import sqlite3
@@ -35,11 +36,16 @@ class MemoryStore:
         *,
         authorize: Callable[[str, Actor | None, bool], None] | None = None,
         authorize_reads: bool = False,
+        checkpoint_authentication_key: bytes | None = None,
     ) -> None:
         if not isinstance(authorize_reads, bool):
             raise ValueError("authorize_reads must be a bool")
         if authorize_reads and not callable(authorize):
             raise ValueError("read authorization requires an authorize callback")
+        if checkpoint_authentication_key is not None and (
+            not isinstance(checkpoint_authentication_key, bytes) or len(checkpoint_authentication_key) < 32
+        ):
+            raise ValueError("checkpoint_authentication_key must be at least 32 bytes")
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if retention_days is not None and retention_days < 0:
@@ -47,6 +53,7 @@ class MemoryStore:
         self.retention_days = retention_days
         self._authorize = authorize
         self._authorize_reads = authorize_reads
+        self._checkpoint_authentication_key = checkpoint_authentication_key
         with self._connect() as db:
             db.execute(
                 """CREATE TABLE IF NOT EXISTS memories (
@@ -444,11 +451,21 @@ class MemoryStore:
         if self._authorize:
             self._authorize("memory.write", actor, approved)
         payload = json.dumps(state, sort_keys=True, separators=(",", ":"))
+        checksum = (self._authenticated_checkpoint(name, payload)
+                    if self._checkpoint_authentication_key is not None else self._checksum(payload))
         with self._connect() as db:
             db.execute(
                 "INSERT OR REPLACE INTO checkpoints VALUES (?, ?, ?, ?)",
-                (name, payload, self._checksum(payload), datetime.now(timezone.utc).isoformat()),
+                (name, payload, checksum, datetime.now(timezone.utc).isoformat()),
             )
+
+    def _authenticated_checkpoint(self, name: str, payload: str) -> str:
+        if self._checkpoint_authentication_key is None:
+            raise ValueError("checkpoint authentication key is not configured")
+        message = b"framework-memory-checkpoint-v1\0" + json.dumps(
+            [name, payload], separators=(",", ":"), ensure_ascii=True
+        ).encode("utf-8")
+        return "hmac-sha256:" + hmac.new(self._checkpoint_authentication_key, message, hashlib.sha256).hexdigest()
 
     def restore(self, name: str, *, actor: Actor | None = None, approved: bool = False) -> dict[str, Any] | None:
         self._check_read(actor, approved)
@@ -456,7 +473,10 @@ class MemoryStore:
             row = db.execute("SELECT payload, checksum FROM checkpoints WHERE name = ?", (name,)).fetchone()
         if row is None:
             return None
-        if self._checksum(row["payload"]) != row["checksum"]:
+        expected = (self._authenticated_checkpoint(name, row["payload"])
+                    if self._checkpoint_authentication_key is not None else self._checksum(row["payload"]))
+        checksum = row["checksum"]
+        if not isinstance(checksum, str) or not hmac.compare_digest(expected.encode(), checksum.encode()):
             raise IntegrityError(f"Checkpoint {name!r} failed checksum validation")
         return json.loads(row["payload"])
 

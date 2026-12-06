@@ -13,8 +13,9 @@ With `--propagate-events`, the workload sends version 1 event metadata through
 Recall to the actual RAG `/govern` API. It checks the echoed event and matching
 audit payload, then rechecks both checkpoint and audit on resume. This opt-in
 changes the journal configuration and cannot be enabled on an existing run.
-The metadata is not authenticated, and no propagation into model internals,
-Zeta, Stability, or MathMesh is claimed. Use only non-sensitive event metadata.
+The RAG transport metadata is not authenticated by this mechanism, and no
+propagation into model internals, Zeta or Stability is claimed. Use only
+non-sensitive event metadata.
 
 On resume the journal, saved memory and completed retrieval checkpoints and
 audit rows are verified. Memory writes use idempotent batch keys. Before a
@@ -36,9 +37,34 @@ intents without a recorded loop-wait duration also require manual handling.
 The RAG health check and database read are separate, non-atomic operations;
 the service and supplied audit database must actually correspond. A matching
 row proves neither exactly-once effects nor delivery to the original client.
-Hashes are not authenticated and the
-separate databases are not a distributed transaction. Only clean interruption
-between actions resumes automatically.
+Without an authentication key, hashes are not authenticated. The separate
+databases are not a distributed transaction. Only clean interruption between
+actions resumes automatically.
+
+An optional `--checkpoint-key-file` enables HMAC authentication for the
+journal head and memory intent/result checkpoints. The key must be a regular
+file owned by the current user, inaccessible to group and others, containing
+32 to 4096 bytes; symlinks are rejected. The same key must be supplied on
+every resume. Existing unsigned runs cannot be silently upgraded, and an
+unmodified signed run cannot be opened without its key. A caller must always
+require the key; a database attacker could remove its local authentication
+mode marker. Store the key separately from the
+database and protect it from other users. Authentication detects changes
+without the key but does not detect restoring a complete older valid snapshot;
+an independent trusted monotonic anchor is required for rollback detection.
+Memory records themselves retain their existing unkeyed checksums.
+
+The opt-in `IntegrationOutbox` persists HMAC-authenticated event intents and
+receipts for Recall's `record_integration_event` adapter and MathMesh's new
+idempotent integration audit endpoint. When enabled in the workload, it
+persists one event per action before execution and delivers it after the
+action is journaled. A retrieval uses the same event in RAG and MathMesh.
+Resume verifies completed-action coverage and retries a pending delivery with
+the original event. RAG and other external operations do not become idempotent
+merely because the outbox exists. Its database likewise needs an independent
+anchor against rollback or deletion. Audit delivery and loop-gate wait are
+outside individual journal action durations; wall-clock measurements must
+include both.
 
 The cooperative Linux resource supervisor samples selected process trees,
 host-available RAM and disk free space. It checks limits before admitting each
@@ -104,12 +130,20 @@ The wait occurs before the retrieval action and is not included in that
 action's journal duration; its elapsed time is stored in the retrieval
 checkpoint.
 
+To enable MathMesh auditing, also provide `--propagate-events`,
+`--checkpoint-key-file`, and `--mathmesh-service-pid`, with the local
+`RECALL_MATHMESH_BASE_URL`, `RECALL_MATHMESH_ADMIN_TOKEN`, and
+`RECALL_ALLOW_REMOTE_AUDIT_WRITES=1` environment variables. MathMesh must
+provide the idempotent `recordIntegrationAudit` endpoint; an older service is
+not retry-safe. Its PID is also caller-supplied, and monitoring the Node
+service does not automatically monitor a separate PostgreSQL process.
+
 ## Qualification limits
 
 This is a prerequisite, not the full qualification runner. It tests exact-key
 facts, deterministic version changes and step distances, not token distances,
 semantic/paraphrased or multi-fact retrieval, model long context, deletion,
-all-repository actions or a 20x end-to-end comparison. MathMesh and Stability
-are not called by this workload. It does not instrument all actions inside
+all-repository actions or a 20x end-to-end comparison. MathMesh auditing is
+optional and Stability is not called by this workload. It does not instrument all actions inside
 remote services or prove exactly-once remote effects. Dedicated capacity,
 security and a correctness-matched ecosystem baseline are still needed.

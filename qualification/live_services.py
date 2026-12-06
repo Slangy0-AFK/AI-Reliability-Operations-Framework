@@ -175,14 +175,14 @@ def rag(repository, python, recall_repository):
 
 
 @contextmanager
-def isolated_mathmesh(repository, node_modules):
+def isolated_mathmesh(repository, node_modules, *, source_ref="HEAD"):
     with tempfile.TemporaryDirectory(prefix="mathmesh-readiness-") as directory:
         root = Path(directory)
         source = root / "source"
         source.mkdir()
         archive = root / "source.tar"
         with archive.open("wb") as file:
-            subprocess.run(["git", "-C", str(repository), "archive", "HEAD"],
+            subprocess.run(["git", "-C", str(repository), "archive", source_ref],
                            stdout=file, check=True)
         with tarfile.open(archive) as tar:
             tar.extractall(source, filter="data")
@@ -238,7 +238,8 @@ def isolated_mathmesh(repository, node_modules):
                     return text
 
                 yield {"base": base, "health": health, "token": login["access_token"],
-                       "container": container, "process": process, "diagnostic": diagnostic}
+                       "container": container, "process": process, "diagnostic": diagnostic,
+                       "database_url": env["DATABASE_URL"], "source": source}
         finally:
             if process is not None:
                 _stop(process)
