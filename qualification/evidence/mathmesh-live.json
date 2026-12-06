@@ -1,0 +1,24 @@
+{
+  "service": "mathmesh",
+  "repository_commit": "1f739e8d8b971fa5cee5bd847513c5db4afd73a3",
+  "status": "PASS",
+  "health": {
+    "ok": true
+  },
+  "unauthorized_audit_status": 401,
+  "audit_sequence": 1,
+  "audit_row_hash": "61891fa8a5f35eab8e9a3430072f8f3fe15c0414a79396079209affc2d0f917e",
+  "chain_checked": 1,
+  "recall_adapter_health": {
+    "status": "PASS",
+    "endpoint": "/api/health",
+    "http_status": 200,
+    "timestamp": "2026-12-06T15:47:41.829393+00:00",
+    "response": {
+      "ok": true
+    }
+  },
+  "correlation_id": "62120b2d-f2e3-47b3-996f-4df3794bd52b",
+  "correlated_audit_rows": 1,
+  "database": "temporary PostgreSQL container"
+}

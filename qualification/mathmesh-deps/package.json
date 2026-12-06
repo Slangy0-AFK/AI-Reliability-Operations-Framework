@@ -1,0 +1,10 @@
+{
+  "name": "mathmesh-isolated-server-dependencies",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1164.0",
+    "pg": "8.13.1",
+    "tsx": "4.23.15"
+  }
+}

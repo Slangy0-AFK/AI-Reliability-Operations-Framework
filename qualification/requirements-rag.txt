@@ -1,0 +1,8 @@
+# Minimal dependencies for the actual RAG governor's HTTP and plugin interfaces.
+# These match its published pins; model-provider dependencies are not included.
+fastapi==0.115.6
+uvicorn==0.34.0
+pydantic==2.10.6
+python-dotenv==1.0.1
+httpx==0.28.1
+pytest==9.2.0

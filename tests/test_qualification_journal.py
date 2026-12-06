@@ -1,0 +1,84 @@
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from ai_reliability.events import EventBus
+from ai_reliability.observability import Metrics
+from ai_reliability.qualification_journal import QualificationJournal
+
+
+class QualificationJournalTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = Path(self.directory.name) / "actions.sqlite3"
+
+    def test_resume_hashes_and_shared_observability(self):
+        metrics = Metrics()
+        events = EventBus()
+        observed = []
+        events.subscribe("qualification.action", observed.append)
+        journal = QualificationJournal(self.path, "run-1", {"version": 1}, metrics=metrics, events=events)
+        self.assertEqual(journal.run_step(1, "zeta", "cache", "check", {"secret": "sensitive_value_marker"},
+                                          lambda: {"result": "sensitive_value_marker"}), {"result": "sensitive_value_marker"})
+        reopened = QualificationJournal(self.path, "run-1", {"version": 1})
+        self.assertEqual(reopened.verify()["completed_step"], 1)
+        with self.assertRaises(ValueError):
+            reopened.run_step(1, "zeta", "cache", "check", {}, lambda: None)
+        with self.assertRaises(ValueError):
+            QualificationJournal(self.path, "run-1", {"version": 2})
+        self.assertEqual(metrics.snapshot()["qualification.action.success"], 1)
+        self.assertEqual(observed[0].trace_id, "run-1")
+        self.assertNotIn("sensitive_value_marker", self.path.read_bytes().decode("latin1"))
+
+    def test_failed_action_is_recorded_and_propagated_without_error_message(self):
+        journal = QualificationJournal(self.path, "run-1", {})
+
+        def fail():
+            raise RuntimeError("sensitive_value_marker")
+
+        with self.assertRaisesRegex(RuntimeError, "sensitive_value_marker"):
+            journal.run_step(1, "framework", "failure", "inject", {}, fail)
+        self.assertEqual(journal.verify()["completed_step"], 1)
+        with sqlite3.connect(self.path) as db:
+            payload = db.execute("SELECT payload FROM qualification_actions").fetchone()[0]
+        self.assertIn('"status":"FAIL"', payload)
+        self.assertIn('"error_type":"RuntimeError"', payload)
+        self.assertNotIn("sensitive_value_marker", payload)
+
+    def test_corruption_and_disk_guard_fail_closed(self):
+        journal = QualificationJournal(self.path, "run-1", {})
+        journal.run_step(1, "framework", "math", "check", {}, lambda: 1)
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE qualification_actions SET payload = ? WHERE step = 1", ('{"modified":true}',))
+        with self.assertRaises(ValueError):
+            journal.verify()
+        other = QualificationJournal(Path(self.directory.name) / "guard.sqlite3", "run-2", {},
+                                     min_free_bytes=10**30)
+        with self.assertRaisesRegex(RuntimeError, "free-space"):
+            other.run_step(1, "framework", "math", "check", {}, lambda: 1)
+        self.assertEqual(other.verify()["completed_step"], 0)
+
+    def test_interrupted_transaction_does_not_skip_or_duplicate_step(self):
+        journal = QualificationJournal(self.path, "run-1", {})
+        journal.run_step(1, "framework", "math", "first", {}, lambda: 1)
+        code = (
+            "import os,sys; from ai_reliability.qualification_journal import QualificationJournal; "
+            "j=QualificationJournal(sys.argv[1], 'run-1', {}); "
+            "j.run_step(2, 'framework', 'math', 'interrupt', {}, lambda: os._exit(23))"
+        )
+        result = subprocess.run([sys.executable, "-c", code, str(self.path)],
+                                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, check=False)
+        self.assertEqual(result.returncode, 23)
+        resumed = QualificationJournal(self.path, "run-1", {})
+        self.assertEqual(resumed.verify()["completed_step"], 1)
+        resumed.run_step(2, "framework", "math", "resume", {}, lambda: 2)
+        self.assertEqual(resumed.verify()["completed_step"], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

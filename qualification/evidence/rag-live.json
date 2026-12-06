@@ -1,0 +1,37 @@
+{
+  "service": "rag",
+  "repository_commit": "7eee42bc77757e8a23138b9b65c8a1072c88ca9d",
+  "status": "PASS",
+  "health": {
+    "ok": true,
+    "chain_valid": true,
+    "adapter_configured": true
+  },
+  "ready": {
+    "ready": true
+  },
+  "unauthorized_admin_status": 403,
+  "govern_reason": "rag",
+  "correlation_id": "5c8caa17-c9f3-4252-b2b4-98498beef16a",
+  "correlated_audit_rows": 1,
+  "answer_matches_synthetic_source": true,
+  "recall_adapter": {
+    "status": "PASS",
+    "timestamp": "2026-12-06T15:47:37.243209+00:00",
+    "experiment_id": "8c3211c1-5044-4f52-a7e4-ba6a42a58779",
+    "operation": "retrieval_and_generation",
+    "http_status": 200,
+    "response_fields": [
+      "answer",
+      "reason",
+      "released"
+    ],
+    "response_metadata": {
+      "released": true,
+      "reason": "rag"
+    },
+    "source_identifiers": "NOT EXPOSED"
+  },
+  "backend": "synthetic lexical retrieval and extractive generation; not an LLM",
+  "database": "temporary SQLite"
+}
