@@ -68,6 +68,8 @@ def main() -> None:
     parser.add_argument("--propagate-events", action="store_true")
     parser.add_argument("--require-backend-execution", action="store_true",
                         help="reject retrieval or generation cache hits using RAG execution evidence")
+    parser.add_argument("--require-retrieval-evidence", action="store_true",
+                        help="require audited synthetic chunk hashes when retrieval runs")
     reconciliation = parser.add_mutually_exclusive_group()
     reconciliation.add_argument("--reconcile-pending-retrieval", action="store_true",
                                 help="check an unjournaled lost response against the audit; do not resend it")
@@ -142,6 +144,7 @@ def main() -> None:
         retrieval_categories=tuple(args.retrieval_categories) if args.retrieval_categories is not None else None,
         record_action_distances=args.record_action_distances,
         require_backend_execution=args.require_backend_execution,
+        require_retrieval_evidence=args.require_retrieval_evidence,
     )
     roots = [os.getpid(), args.service_pid]
     if args.mathmesh_service_pid is not None:

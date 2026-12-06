@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import re
 import sqlite3
 import time
 import uuid
@@ -87,10 +88,19 @@ class SQLiteRagAudit:
                 or (released and not isinstance(payload.get("answer"), str))
                 or (not released and "answer" in payload)):
             raise RuntimeError("RAG audit decision has invalid content")
-        return {
+        decision = {
             "released": released, "answer": payload.get("answer"), "reason": reason,
             "execution": execution,
         }
+        if "synthetic_retrieval_sha256" in payload:
+            digests = payload["synthetic_retrieval_sha256"]
+            if (not isinstance(digests, list) or len(digests) > 100
+                    or any(not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None
+                           for value in digests)
+                    or execution["retrieval"] == "not_run"):
+                raise RuntimeError("RAG audit has invalid synthetic retrieval evidence")
+            decision["synthetic_retrieval_sha256"] = digests
+        return decision
 
     def wait_for_capacity(
         self, agent_id: str, timeout_seconds: float, supervisor: StopCheck | None,
@@ -134,6 +144,7 @@ class IntegratedMemoryWorkload:
         retrieval_categories: tuple[str, ...] | None = None,
         record_action_distances: bool = False,
         require_backend_execution: bool = False,
+        require_retrieval_evidence: bool = False,
     ) -> None:
         for name, value in (("steps", steps), ("retrieval_interval", retrieval_interval)):
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -211,6 +222,10 @@ class IntegratedMemoryWorkload:
             raise ValueError("propagate_events must be a boolean")
         if not isinstance(require_backend_execution, bool) or (require_backend_execution and not propagate_events):
             raise ValueError("backend execution verification requires event propagation")
+        if not isinstance(require_retrieval_evidence, bool) or (
+            require_retrieval_evidence and retrieval_categories is None
+        ):
+            raise ValueError("retrieval evidence requires grounded questions")
         if integration_audit is not None and (
             not callable(integration_audit) or not propagate_events or checkpoint_authentication_key is None
             or not isinstance(integration_audit_identity, str) or not integration_audit_identity
@@ -235,6 +250,7 @@ class IntegratedMemoryWorkload:
         self._planned_actions = tuple(action for action, _ in retrieval_plan) if retrieval_plan else ()
         self.record_action_distances = record_action_distances
         self.require_backend_execution = require_backend_execution
+        self.require_retrieval_evidence = require_retrieval_evidence
         self.agent_id = agent_id
         self.retriever = retriever
         self.audit = audit
@@ -264,6 +280,8 @@ class IntegratedMemoryWorkload:
             config["action_distance_evidence"] = 1
         if require_backend_execution:
             config["require_backend_execution"] = True
+        if require_retrieval_evidence:
+            config["require_retrieval_evidence"] = True
         self.journal = QualificationJournal(
             self.directory / "journal.sqlite3", run_id, config, min_free_bytes=min_free_bytes,
             authentication_key=checkpoint_authentication_key,
@@ -417,6 +435,29 @@ class IntegratedMemoryWorkload:
             "execution": execution, "outcome": score_answer(question, decision["released"], decision["answer"]),
             "loop_wait_seconds": wait, "retrieval_latency_seconds": latency, "event": event,
         }
+        digests = decision.get("synthetic_retrieval_sha256")
+        if self.require_retrieval_evidence and execution["retrieval"] == "backend" and digests is None:
+            raise RuntimeError("RAG audit lacks required synthetic retrieval evidence")
+        if digests is not None:
+            if (not isinstance(digests, list) or len(digests) > 100
+                    or any(not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None
+                           for value in digests)
+                    or execution["retrieval"] == "not_run"):
+                raise RuntimeError("invalid synthetic retrieval evidence")
+            relevant = set()
+            for key in question.required_keys:
+                if key == "current":
+                    relevant.add(hashlib.sha256(self._fact(memory_step).encode()).hexdigest())
+                elif key.startswith("item-"):
+                    relevant.add(hashlib.sha256(self._fact(int(key[5:])).encode()).hexdigest())
+            retrieved = set(digests)
+            matches = len(retrieved & relevant)
+            evidence["retrieval_evidence"] = {
+                "chunk_sha256": digests, "relevant_content_count": len(relevant),
+                "retrieved_content_count": len(retrieved), "matching_content_count": matches,
+                "content_precision": matches / len(retrieved) if retrieved else None,
+                "content_recall": matches / len(relevant) if relevant else None,
+            }
         if recovered:
             evidence["recovered_from_audit"] = True
         return evidence
@@ -911,6 +952,10 @@ class IntegratedMemoryWorkload:
                     "p95_seconds": latencies[math.ceil(0.95 * len(latencies)) - 1],
                     "p99_seconds": latencies[math.ceil(0.99 * len(latencies)) - 1],
                 }
+            retrieval_samples = [item["retrieval_evidence"] for item in items if "retrieval_evidence" in item]
+            matched = sum(sample["matching_content_count"] for sample in retrieval_samples)
+            retrieved = sum(sample["retrieved_content_count"] for sample in retrieval_samples)
+            relevant = sum(sample["relevant_content_count"] for sample in retrieval_samples)
             summaries.append({
                 "category": category, "distance_actions": distance, "distance_kind": kind,
                 "response_source": source, "queries": len(items), **counts,
@@ -918,7 +963,9 @@ class IntegratedMemoryWorkload:
                 "missing_rate": counts["missing"] / len(items),
                 "false_retrieval_rate": counts["false_retrieval"] / len(items)
                 if category == "negative-control" else None,
-                "recall": None, "precision": None,
+                "retrieval_evidence_samples": len(retrieval_samples),
+                "content_recall": matched / relevant if relevant else None,
+                "content_precision": matched / retrieved if retrieved else None,
                 "client_request_latency": latency,
             })
         return {
@@ -926,7 +973,10 @@ class IntegratedMemoryWorkload:
             "retrievals": results, "groups": summaries,
             "provenance": "RAG backend execution is recorded per result; model execution is not independently established",
             "latency_scope": "client governed request only; excludes capacity wait, verification and audit delivery",
-            "precision_recall_scope": "not measurable: RAG does not expose retrieved source identities",
+            "precision_recall_scope": (
+                "micro-averaged distinct synthetic content hashes, not source identities; "
+                "only queries with retrieval evidence are included"
+            ),
         }
 
     def run(self, *, max_actions: int | None = None, supervisor: StopCheck | None = None) -> dict[str, Any]:

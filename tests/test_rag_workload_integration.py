@@ -89,6 +89,7 @@ class RagWorkloadIntegrationTests(unittest.TestCase):
                 "GOVERNOR_AGENT_TOKENS": json.dumps({"test-agent": token}),
                 "GOVERNOR_RAG_ADAPTER": "qualification.framework_memory_rag:create_adapter",
                 "FRAMEWORK_MEMORY_RAG_TEST_ONLY": "1", "FRAMEWORK_MEMORY_RAG_PATH": str(memory),
+                "GOVERNOR_SYNTHETIC_RETRIEVAL_DIGESTS": "1",
             }
             base = f"http://127.0.0.1:{_port()}"
             log_path = root / "server.log"
@@ -113,6 +114,7 @@ class RagWorkloadIntegrationTests(unittest.TestCase):
                             checkpoint_authentication_key=b"test-only-checkpoint-key-32-bytes",
                             retrieval_plan=((3, 2), (4, 3)),
                             retrieval_categories=("exact", "negative-control"),
+                            require_retrieval_evidence=True,
                         )
                         with ResourceSupervisor(
                             [os.getpid(), process.pid], disk_limits={root: 1024**3},
@@ -124,6 +126,12 @@ class RagWorkloadIntegrationTests(unittest.TestCase):
                         negative = workload.memory.restore("qualification:real-rag-grounded:result:4")
                         self.assertEqual(positive["outcome"], "correct")
                         self.assertEqual((negative["outcome"], negative["reason"]), ("missing", "generation_error"))
+                        self.assertEqual((positive["retrieval_evidence"]["content_recall"],
+                                          positive["retrieval_evidence"]["content_precision"]), (1, 1))
+                        self.assertEqual(negative["retrieval_evidence"]["retrieved_content_count"], 0)
+                        groups = {item["category"]: item for item in workload.retrieval_report()["groups"]}
+                        self.assertEqual(groups["exact"]["content_recall"], 1)
+                        self.assertEqual(groups["exact"]["content_precision"], 1)
                 finally:
                     _stop(process)
 

@@ -185,7 +185,16 @@ earlier checkpoints and audit-recovered responses have no latency sample.
 `--retrieval-report` verifies completed grounded results and groups outcomes and
 client-request latency by category, operation distance, distance kind and
 response source. It reports exact string match, not semantic answer equivalence
-or fact-level precision/recall. The latency excludes gate wait, checkpoint,
+or semantic answer correctness. With
+`GOVERNOR_SYNTHETIC_RETRIEVAL_DIGESTS=1` in the RAG service and
+`--require-retrieval-evidence` in the runner (RAG development revision
+`b81006a3f03b21bdfbb3de1bec671b820abfdc9b`), it also compares audited hashes
+of retrieved synthetic chunks to ground-truth content. Precision and recall
+are micro-averaged over distinct content hashes, not source identities, and
+only over queries with recorded retrieval evidence. Counts show the number of
+measured queries; unavailable evidence is not treated as an empty retrieval.
+Do not enable RAG's digest option for sensitive data: hashes can reveal
+low-entropy text by guessing. The latency excludes gate wait, checkpoint,
 verification and integration-audit delivery, and is not full-workload latency.
 
 The reported distance for `updated-fact` is the anchor to a prior version, not

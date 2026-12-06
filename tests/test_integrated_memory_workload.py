@@ -1,4 +1,5 @@
 import sqlite3
+import hashlib
 import os
 import json
 import tempfile
@@ -53,6 +54,10 @@ class FakeService:
 
 
 class FakeGroundedService(FakeService):
+    def __init__(self, path):
+        super().__init__(path)
+        self.digests = None
+
     def govern_query(self, agent_id, query, experiment_id, **kwargs):
         event = kwargs["event"]
         if query == "retrieve memory item-1":
@@ -70,12 +75,15 @@ class FakeGroundedService(FakeService):
             "reason": "rag" if answer is not None else "citation_check",
             "execution": {"retrieval": "backend", "generation": "backend"},
         }
+        if self.digests is not None:
+            decision["synthetic_retrieval_sha256"] = self.digests
         self.rows[experiment_id] = (agent_id, decision, event)
         if self.interrupt_after_write:
             raise KeyboardInterrupt()
         return {
             "status": "PASS", "event": event, "answer": answer,
-            "response_metadata": {key: value for key, value in decision.items() if key != "answer"},
+            "response_metadata": {key: value for key, value in decision.items()
+                                  if key not in {"answer", "synthetic_retrieval_sha256"}},
         }
 
     def read_decision(self, request_id, agent_id, event):
@@ -224,6 +232,32 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         self.assertEqual(group["response_source"], "audit_recovery")
         self.assertIsNone(group["client_request_latency"])
         self.assertEqual(len(self.service.rows), 1)
+
+    def test_grounded_retrieval_content_metrics_include_missing_and_distractor(self):
+        self.service = FakeGroundedService(self.root / "memory.sqlite3")
+        self.service.digests = [
+            hashlib.sha256(f"Synthetic marker {n} contains blue marbles.".encode()).hexdigest()
+            for n in (1, 3)
+        ]
+        options = {
+            "steps": 3, "retrieval_plan": ((4, 3),), "retrieval_categories": ("multi-fact",),
+            "checkpoint_authentication_key": b"k" * 32, "propagate_events": True,
+            "require_backend_execution": True, "require_retrieval_evidence": True,
+        }
+        self.assertTrue(self.workload(**options).run()["complete"])
+        group = self.workload(**options).retrieval_report()["groups"][0]
+        self.assertEqual((group["content_precision"], group["content_recall"]), (0.5, 0.5))
+        self.assertEqual((group["retrieval_evidence_samples"], group["missing"]), (1, 1))
+
+    def test_required_grounded_retrieval_evidence_cannot_be_omitted(self):
+        self.service = FakeGroundedService(self.root / "memory.sqlite3")
+        options = {
+            "steps": 2, "retrieval_plan": ((3, 2),), "retrieval_categories": ("exact",),
+            "checkpoint_authentication_key": b"k" * 32, "propagate_events": True,
+            "require_backend_execution": True, "require_retrieval_evidence": True,
+        }
+        with self.assertRaisesRegex(RuntimeError, "lacks required synthetic retrieval evidence"):
+            self.workload(**options).run()
 
     def test_grounded_saved_response_survives_interruption_before_journaling(self):
         self.service = FakeGroundedService(self.root / "memory.sqlite3")
