@@ -6,6 +6,7 @@ import math
 import sqlite3
 import time
 import uuid
+from bisect import bisect_left
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol
@@ -100,6 +101,7 @@ class IntegratedMemoryWorkload:
         integration_audit_identity: str | None = None,
         retrieval_distances: tuple[int, ...] | None = None,
         retrieval_action_distances: tuple[int, ...] | None = None,
+        retrieval_plan: tuple[tuple[int, int], ...] | None = None,
         record_action_distances: bool = False,
         require_backend_execution: bool = False,
     ) -> None:
@@ -136,11 +138,27 @@ class IntegratedMemoryWorkload:
                     raise ValueError(
                         f"action distance {distance} does not identify a stored write at action {retrieval_action}"
                     )
+        if retrieval_plan is not None:
+            if (retrieval_distances is not None or retrieval_action_distances is not None
+                    or not isinstance(retrieval_plan, tuple) or not retrieval_plan
+                    or any(not isinstance(item, tuple) or len(item) != 2
+                           or any(type(value) is not int or value < 1 for value in item)
+                           for item in retrieval_plan)):
+                raise ValueError("retrieval plan must be a non-empty tuple of positive action-distance pairs, used alone")
+            actions = [item[0] for item in retrieval_plan]
+            if actions != sorted(set(actions)) or actions[-1] > steps + len(actions):
+                raise ValueError("retrieval plan actions must be unique, ordered, and within the workload")
+            action_set = set(actions)
+            for action, distance in retrieval_plan:
+                target = action - distance
+                if target < 1 or target in action_set:
+                    raise ValueError(f"action distance {distance} does not identify a stored write at action {action}")
         if not isinstance(record_action_distances, bool) or (
-            record_action_distances and retrieval_distances is None and retrieval_action_distances is None
+            record_action_distances and retrieval_distances is None
+            and retrieval_action_distances is None and retrieval_plan is None
         ):
             raise ValueError("action-distance evidence requires scheduled retrieval distances")
-        if retrieval_action_distances is not None:
+        if retrieval_action_distances is not None or retrieval_plan is not None:
             record_action_distances = True
         if not agent_id or not service_identity:
             raise ValueError("agent_id and service_identity are required")
@@ -167,6 +185,8 @@ class IntegratedMemoryWorkload:
         self.distance = distance_steps
         self.retrieval_distances = retrieval_distances
         self.retrieval_action_distances = retrieval_action_distances
+        self.retrieval_plan = retrieval_plan
+        self._planned_actions = tuple(action for action, _ in retrieval_plan) if retrieval_plan else ()
         self.record_action_distances = record_action_distances
         self.require_backend_execution = require_backend_execution
         self.agent_id = agent_id
@@ -190,6 +210,8 @@ class IntegratedMemoryWorkload:
             config["retrieval_distances"] = list(retrieval_distances)
         if retrieval_action_distances is not None:
             config["retrieval_action_distances"] = list(retrieval_action_distances)
+        if retrieval_plan is not None:
+            config["retrieval_plan"] = [list(item) for item in retrieval_plan]
         if record_action_distances:
             config["action_distance_evidence"] = 1
         if require_backend_execution:
@@ -212,7 +234,15 @@ class IntegratedMemoryWorkload:
     def _key(step: int) -> str:
         return f"item-{step}"
 
-    def _retrieval_target(self, memory_step: int) -> tuple[str, int]:
+    def _retrieval_target(self, action_number: int, memory_step: int) -> tuple[str, int]:
+        if self.retrieval_plan is not None:
+            index = bisect_left(self._planned_actions, action_number)
+            if index >= len(self.retrieval_plan) or self.retrieval_plan[index][0] != action_number:
+                raise RuntimeError("retrieval action is absent from the configured plan")
+            operation, target = self._action(action_number - self.retrieval_plan[index][1])
+            if operation != "write" or target < 1:
+                raise RuntimeError("retrieval plan does not identify a stored write")
+            return self._key(target), target
         if self.retrieval_action_distances is not None:
             index = memory_step // self.interval - 1
             distance = self.retrieval_action_distances[index % len(self.retrieval_action_distances)]
@@ -233,6 +263,11 @@ class IntegratedMemoryWorkload:
         return self._key(target), target
 
     def _action(self, action_number: int) -> tuple[str, int]:
+        if self.retrieval_plan is not None:
+            index = bisect_left(self._planned_actions, action_number)
+            is_retrieval = index < len(self._planned_actions) and self._planned_actions[index] == action_number
+            return ("retrieve" if is_retrieval else "write",
+                    action_number - index - int(is_retrieval))
         block, offset = divmod(action_number - 1, self.interval + 1)
         if offset == self.interval:
             return "retrieve", (block + 1) * self.interval
@@ -244,8 +279,15 @@ class IntegratedMemoryWorkload:
     def _distance_evidence(self, action_number: int, target_step: int) -> dict[str, int]:
         if not self.record_action_distances:
             return {}
+        if self.retrieval_plan is not None:
+            index = bisect_left(self._planned_actions, action_number)
+            return {"distance_actions": self.retrieval_plan[index][1]}
         write_action = target_step + (target_step - 1) // self.interval
         return {"distance_actions": action_number - write_action}
+
+    def _total_actions(self) -> int:
+        return self.steps + (len(self._planned_actions) if self.retrieval_plan is not None
+                             else self.steps // self.interval)
 
     def _execution_evidence(self) -> dict[str, Any]:
         if not self.require_backend_execution:
@@ -396,7 +438,7 @@ class IntegratedMemoryWorkload:
     def _verify_memory(self, completed: int) -> None:
         last_step = self._action(completed)[1] if completed else 0
         pending = last_step + 1
-        next_is_write = (completed < self.steps + self.steps // self.interval
+        next_is_write = (completed < self._total_actions()
                          and self._action(completed + 1) == ("write", pending))
         observed: set[int] = set()
         current_versions: set[int] = set()
@@ -424,9 +466,12 @@ class IntegratedMemoryWorkload:
             raise RuntimeError("qualification memory is incomplete or corrupted")
 
     def _verify_completed_retrievals(self, completed: int) -> None:
-        for action_number in range(self.interval + 1, completed + 1, self.interval + 1):
+        actions = (self._planned_actions[:bisect_left(self._planned_actions, completed + 1)]
+                   if self.retrieval_plan is not None
+                   else range(self.interval + 1, completed + 1, self.interval + 1))
+        for action_number in actions:
             memory_step = self._action(action_number)[1]
-            key, target = self._retrieval_target(memory_step)
+            key, target = self._retrieval_target(action_number, memory_step)
             saved = self.memory.restore(self._checkpoint_name(action_number, "result"))
             wait = saved.get("loop_wait_seconds") if isinstance(saved, dict) else None
             if (isinstance(wait, bool) or not isinstance(wait, (int, float))
@@ -469,7 +514,7 @@ class IntegratedMemoryWorkload:
 
     def _retrieve(self, action_number: int, memory_step: int, loop_wait_seconds: float,
                   integration_event: dict[str, Any] | None = None) -> dict[str, Any]:
-        key, target = self._retrieval_target(memory_step)
+        key, target = self._retrieval_target(action_number, memory_step)
         request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{self.run_id}:{action_number}"))
         intent = self._checkpoint_name(action_number, "intent")
         if self.memory.restore(intent) is not None:
@@ -516,7 +561,7 @@ class IntegratedMemoryWorkload:
         self, action_number: int, supervisor: StopCheck | None,
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         memory_step = self._action(action_number)[1]
-        key, target = self._retrieval_target(memory_step)
+        key, target = self._retrieval_target(action_number, memory_step)
         request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{self.run_id}:{action_number}"))
         intent, event = self._checked_intent(action_number, request_id, require_wait=True)
         if self.outbox is not None:
@@ -563,7 +608,7 @@ class IntegratedMemoryWorkload:
         state = self.journal.verify()
         self._check_failed_actions()
         completed = state["completed_step"]
-        total_actions = self.steps + self.steps // self.interval
+        total_actions = self._total_actions()
         if completed >= total_actions or self._action(completed + 1)[0] != "retrieve":
             raise RuntimeError("the next journal action is not a pending retrieval")
         self._verify_memory(completed)
@@ -649,7 +694,7 @@ class IntegratedMemoryWorkload:
             raise ValueError("max_actions must be a positive integer")
         state = self.journal.verify()
         recovered_failures = self._check_failed_actions()
-        total_actions = self.steps + self.steps // self.interval
+        total_actions = self._total_actions()
         completed = state["completed_step"]
         if completed > total_actions:
             raise RuntimeError("journal exceeds configured workload")
@@ -662,7 +707,7 @@ class IntegratedMemoryWorkload:
                 supervisor.check()
             operation, memory_step = self._action(action_number)
             if operation == "retrieve":
-                _, target = self._retrieval_target(memory_step)
+                _, target = self._retrieval_target(action_number, memory_step)
                 wait_started = time.monotonic()
                 self.audit.wait_for_capacity(self.agent_id, self.loop_wait_timeout_seconds, supervisor)
                 loop_wait_seconds = time.monotonic() - wait_started
@@ -687,5 +732,9 @@ class IntegratedMemoryWorkload:
             **state, "total_actions": total_actions, "complete": state["completed_step"] == total_actions,
             "recovered_failed_actions": recovered_failures,
             "all_journaled_actions_passed": state["completed_step"] == total_actions and recovered_failures == 0,
-            "retrieval_scope": "exact-key external memory; distance in writes, not tokens or model context",
+            "retrieval_scope": (
+                "exact-key external memory; distances in writes and journal actions, not tokens or model context"
+                if self.record_action_distances else
+                "exact-key external memory; distance in writes, not tokens or model context"
+            ),
         }

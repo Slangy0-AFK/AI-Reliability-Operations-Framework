@@ -165,6 +165,13 @@ distances in journal actions and records them automatically. Each distance
 must point to an existing write, not an intervening retrieval; infeasible
 schedules are rejected before the run. These are operation distances, not
 token distances.
+For nonuniform or adjacent retrievals, `--retrieval-plan` accepts a JSON array
+of `[action_number, action_distance]` pairs. Action numbers are 1-based,
+ordered and unique; each target must be an earlier write action. With this
+option, the total action count is `--steps` writes plus the number of planned
+retrievals. The plan is bound to the run configuration and cannot be changed
+on resume. This still generates only exact-key queries and does not establish
+the requested multi-category qualification.
 
 To enable MathMesh auditing, also provide `--propagate-events`,
 `--checkpoint-key-file`, and `--mathmesh-service-pid`, with the local

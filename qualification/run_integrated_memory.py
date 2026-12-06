@@ -55,6 +55,8 @@ def main() -> None:
                            help="cycle retrieval distances in memory writes; zero retrieves the current value")
     distances.add_argument("--retrieval-action-distances", type=int, nargs="+",
                            help="cycle exact journal-action distances to stored write actions")
+    distances.add_argument("--retrieval-plan", type=Path,
+                           help="JSON array of [retrieval action, action distance] pairs")
     parser.add_argument("--record-action-distances", action="store_true",
                         help="also record retrieval distance in journal actions")
     parser.add_argument("--max-actions", type=int)
@@ -89,6 +91,19 @@ def main() -> None:
     if os.environ.get("RECALL_ALLOW_RAG_GOVERN") != "1":
         raise RuntimeError("RECALL_ALLOW_RAG_GOVERN=1 is required for governed service writes")
     key = read_checkpoint_key(args.checkpoint_key_file) if args.checkpoint_key_file is not None else None
+    plan = None
+    if args.retrieval_plan is not None:
+        with args.retrieval_plan.open("rb") as file:
+            raw = file.read(262145)
+        if len(raw) > 262144:
+            raise ValueError("retrieval plan exceeds 256 KiB")
+        parsed = json.loads(raw)
+        if (not isinstance(parsed, list) or any(
+            not isinstance(item, list) or len(item) != 2 or any(type(value) is not int for value in item)
+            for item in parsed
+        )):
+            raise ValueError("retrieval plan must be a JSON array of action-distance pairs")
+        plan = tuple((item[0], item[1]) for item in parsed)
     mathmesh = None
     mathmesh_url = None
     if args.mathmesh_service_pid is not None:
@@ -118,6 +133,7 @@ def main() -> None:
         retrieval_distances=tuple(args.retrieval_distances) if args.retrieval_distances is not None else None,
         retrieval_action_distances=(tuple(args.retrieval_action_distances)
                                     if args.retrieval_action_distances is not None else None),
+        retrieval_plan=plan,
         record_action_distances=args.record_action_distances,
         require_backend_execution=args.require_backend_execution,
     )

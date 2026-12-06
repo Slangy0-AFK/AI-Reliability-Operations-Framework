@@ -123,6 +123,44 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.workload(retrieval_distances=(0,), retrieval_action_distances=(1,))
 
+    def test_explicit_retrieval_plan_supports_adjacent_queries_and_resume(self):
+        options = {"retrieval_plan": ((3, 2), (4, 3), (7, 6))}
+        self.assertEqual(self.workload(**options).run(max_actions=3)["completed_step"], 3)
+        self.service.interrupt_after_write = True
+        with self.assertRaises(KeyboardInterrupt):
+            self.workload(**options).run(max_actions=1)
+        self.service.interrupt_after_write = False
+        recovered = self.workload(**options).reconcile_pending_retrieval()
+        self.assertEqual((recovered["key"], recovered["distance_actions"]), ("item-1", 3))
+        completed = self.workload(**options).run()
+        self.assertEqual((completed["completed_step"], completed["total_actions"]), (8, 8))
+        self.assertTrue(completed["complete"])
+        last = self.service.store.restore("qualification:run-1:result:7")
+        self.assertEqual((last["key"], last["distance_actions"]), ("item-1", 6))
+        self.assertEqual(len(self.service.rows), 3)
+
+    def test_explicit_retrieval_plan_rejects_bad_targets_and_order(self):
+        for plan in (((1, 1),), ((3, 2), (4, 1)), ((4, 3), (3, 2)),
+                     ((3, 2), (3, 1)), ((8, 1),), ((3, True),)):
+            with self.subTest(plan=plan), self.assertRaises(ValueError):
+                self.workload(retrieval_plan=plan)
+        with self.assertRaises(ValueError):
+            self.workload(retrieval_plan=((3, 1),), retrieval_distances=(0,))
+
+    def test_explicit_plan_represents_300k_actions_and_requested_distances(self):
+        distances = (1000, 4000, 8000, 16000, 32000, 64000, 100000, 200000, 299000)
+        plan = tuple((299956 + index, distance)
+                     for index, distance in enumerate(distance for distance in distances for _ in range(5)))
+        workload = self.workload(steps=299955, retrieval_plan=plan)
+        self.assertEqual(workload._total_actions(), 300000)
+        for action, distance in plan:
+            operation, memory_step = workload._action(action)
+            key, target = workload._retrieval_target(action, memory_step)
+            self.assertEqual(operation, "retrieve")
+            self.assertEqual(workload._action(action - distance), ("write", target))
+            self.assertEqual(key, f"item-{target}")
+            self.assertEqual(workload._distance_evidence(action, target)["distance_actions"], distance)
+
     def test_authenticated_workload_resumes_and_rejects_rewritten_checkpoint(self):
         key = b"k" * 32
         workload = self.workload(checkpoint_authentication_key=key)
