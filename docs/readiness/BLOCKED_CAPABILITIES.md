@@ -15,3 +15,7 @@
 
 No external facilities, production credentials, paid services or actual energy
 telemetry were available or invented. These blockers are not passed tests.
+
+An incremental exact-key framework-memory-to-RAG-to-Recall path and an
+authorized batch-write microbenchmark were added later; they do not remove the
+full-system blockers above. See [memory integration status](MEMORY_INTEGRATION_STATUS.md).

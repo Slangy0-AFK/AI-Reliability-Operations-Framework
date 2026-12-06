@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ai_reliability.errors import ApprovalRequired, IntegrityError, PermissionDenied
@@ -48,6 +49,53 @@ class MemorySecurityTests(unittest.TestCase):
             db.execute("UPDATE sessions SET payload='{}' WHERE session_id='session-corrupt'")
         with self.assertRaises(IntegrityError):
             self.store.load_session("session-corrupt")
+
+    def test_batch_writes_preserve_order_and_versions(self):
+        self.store.put("owner", "old", "config")
+        records = self.store.put_many([
+            ("owner", "team-a", "config"), ("other", "x", "test"),
+            ("owner", "team-b", "review"),
+        ])
+        self.assertEqual([2, 1, 3], [record.version for record in records])
+        self.assertEqual(["old", "team-a", "team-b"], [record.value for record in self.store.versions("owner")])
+        self.assertEqual("x", self.store.get("other").value)
+        self.assertTrue(self.store.conflicts("owner"))
+
+    def test_batch_authorization_and_invalid_writes_are_atomic(self):
+        calls = []
+
+        def authorize(action, actor, approved):
+            calls.append(action)
+            if len(calls) == 2:
+                raise PermissionDenied("test denial")
+
+        protected = MemoryStore(self.path, retention_days=None, authorize=authorize)
+        with self.assertRaises(PermissionDenied):
+            protected.put_many([("a", "1", "test"), ("b", "2", "test")])
+        self.assertIsNone(self.store.get("a"))
+        self.assertEqual(["memory.write", "memory.write"], calls)
+        with self.assertRaises(ValueError):
+            self.store.put_many([("a", "1", "test"), ("", "2", "test")])
+        self.assertIsNone(self.store.get("a"))
+        with sqlite3.connect(self.path) as db:
+            db.execute(
+                "CREATE TRIGGER reject_bad BEFORE INSERT ON memories "
+                "WHEN NEW.key = 'bad' BEGIN SELECT RAISE(ABORT, 'rejected'); END"
+            )
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.put_many([("a", "1", "test"), ("bad", "2", "test")])
+        self.assertIsNone(self.store.get("a"))
+
+    def test_concurrent_batches_assign_unique_ordered_versions(self):
+        def write_batch(prefix):
+            return self.store.put_many([("shared", f"{prefix}-{i}", "test") for i in range(10)])
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            batches = list(executor.map(write_batch, ("a", "b")))
+        self.assertEqual(list(range(1, 21)), [record.version for record in self.store.versions("shared")])
+        for batch in batches:
+            versions = [record.version for record in batch]
+            self.assertEqual(list(range(versions[0], versions[0] + 10)), versions)
 
     def test_policy_denies_by_default_and_requires_approval(self):
         actor = Actor("operator")

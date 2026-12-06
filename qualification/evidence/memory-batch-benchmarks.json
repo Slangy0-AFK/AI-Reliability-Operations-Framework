@@ -1,0 +1,26 @@
+{
+  "date_utc": "2026-12-06",
+  "command": "python -m qualification.benchmark_memory_batch --records 1000 --rounds 3",
+  "boundary": "framework memory writes only, including per-write policy audit; excludes setup and post-write validation",
+  "limitations": "shared host; batch is atomic whereas individual writes commit separately; process CPU and RSS exclude child processes; not an ecosystem benchmark",
+  "runs": [
+    {
+      "baseline_wall_seconds": [1.244225478001681, 1.2025463310001214, 1.1503575879996788],
+      "batch_wall_seconds": [0.06733907399939199, 0.04651749600088806, 0.10330894199978502],
+      "baseline_cpu_seconds": [0.568383632, 0.560476019, 0.5572271390000001],
+      "batch_cpu_seconds": [0.060515502, 0.043402234999999956, 0.0631065839999998],
+      "median_speedup": 17.858076441784444,
+      "process_peak_rss_kib": 27352
+    },
+    {
+      "baseline_wall_seconds": [1.2691662910001469, 1.1471593280002708, 1.128184842000337],
+      "batch_wall_seconds": [0.04929146500035131, 0.043651887999658356, 0.0415746010003204],
+      "baseline_cpu_seconds": [0.587386072, 0.5616102889999999, 0.550268271],
+      "batch_cpu_seconds": [0.048039506000000065, 0.042654913000000017, 0.040508347999999916],
+      "median_speedup": 26.279718485698695,
+      "process_peak_rss_kib": 29568,
+      "memory_database_bytes_per_mode": 208896,
+      "audit_log_bytes_per_mode": 142000
+    }
+  ]
+}

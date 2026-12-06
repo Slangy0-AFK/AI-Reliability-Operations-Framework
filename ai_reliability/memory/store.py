@@ -2,7 +2,7 @@ import hashlib
 import json
 import sqlite3
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -79,6 +79,45 @@ class MemoryStore:
                  expires.isoformat() if expires else None, self._checksum(value)),
             )
         return MemoryRecord(key, value, source, kind, version, now, expires)
+
+    def put_many(
+        self, entries: Sequence[tuple[str, str, str]], *, kind: str = "fact",
+        actor: Actor | None = None, approved: bool = False,
+    ) -> list[MemoryRecord]:
+        """Atomically append ordered (key, value, source) writes in one transaction.
+
+        Each write is authorized separately. Unlike repeated ``put`` calls, a
+        database failure rolls back the entire batch.
+        """
+        prepared = []
+        for key, value, source in entries:
+            if self._authorize:
+                self._authorize("memory.write", actor, approved)
+            if not key or not source or kind not in {"fact", "inference"}:
+                raise ValueError("key/source are required and kind must be 'fact' or 'inference'")
+            now = datetime.now(timezone.utc)
+            expires = now + timedelta(days=self.retention_days) if self.retention_days is not None else None
+            prepared.append((key, value, source, now, expires, self._checksum(value)))
+
+        if not prepared:
+            return []
+        results = []
+        versions: dict[str, int] = {}
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for key, value, source, now, expires, checksum in prepared:
+                if key not in versions:
+                    row = db.execute("SELECT MAX(version) AS version FROM memories WHERE key = ?", (key,)).fetchone()
+                    versions[key] = int(row["version"] or 0)
+                versions[key] += 1
+                version = versions[key]
+                db.execute(
+                    "INSERT INTO memories VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (key, version, value, source, kind, now.isoformat(),
+                     expires.isoformat() if expires else None, checksum),
+                )
+                results.append(MemoryRecord(key, value, source, kind, version, now, expires))
+        return results
 
     def get(self, key: str) -> MemoryRecord | None:
         with self._connect() as db:
