@@ -16,6 +16,8 @@ class FakeService:
     def __init__(self, path, *, interrupt=False):
         self.store = MemoryStore(path, retention_days=None)
         self.rows = {}
+        self.execution = None
+        self.executions = {}
         self.interrupt = interrupt
         self.interrupt_after_write = False
 
@@ -28,15 +30,19 @@ class FakeService:
         answer = self.store.get(query.removeprefix("retrieve memory ")).value
         event = kwargs.get("event")
         self.rows[experiment_id] = (agent_id, answer, event)
+        self.executions[experiment_id] = self.execution
         if self.interrupt_after_write:
             raise KeyboardInterrupt()
         result = {"status": "PASS", "response_metadata": {"released": True}, "answer": answer}
+        if self.execution is not None:
+            result["response_metadata"]["execution"] = self.execution
         if event is not None:
             result["event"] = event
         return result
 
-    def verify_release(self, request_id, agent_id, answer, event=None):
-        if self.rows.get(request_id) != (agent_id, answer, event):
+    def verify_release(self, request_id, agent_id, answer, event=None, execution=None):
+        if (self.rows.get(request_id) != (agent_id, answer, event)
+                or (execution is not None and self.executions.get(request_id) != execution)):
             raise RuntimeError("audit mismatch")
 
     def wait_for_capacity(self, agent_id, timeout_seconds, supervisor):
@@ -190,6 +196,49 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         self.service.rows[request_id] = (agent, answer, {**event, "action": "wrong"})
         with self.assertRaisesRegex(RuntimeError, "audit mismatch"):
             self.workload(propagate_events=True).run()
+
+    def test_backend_execution_is_required_and_audited(self):
+        self.service.execution = {"retrieval": "backend", "generation": "backend"}
+        options = {"propagate_events": True, "require_backend_execution": True}
+        self.workload(**options).run(max_actions=3)
+        request_id = next(iter(self.service.rows))
+        checkpoint = self.service.store.restore("qualification:run-1:result:3")
+        self.assertEqual(checkpoint["execution"], self.service.execution)
+        self.service.executions[request_id] = {"retrieval": "retrieval_cache", "generation": "backend"}
+        with self.assertRaisesRegex(RuntimeError, "audit mismatch"):
+            self.workload(**options).run()
+
+    def test_cached_or_missing_execution_is_not_accepted(self):
+        for execution in (None, {"retrieval": "not_run", "generation": "answer_cache"},
+                          {"retrieval": "retrieval_cache", "generation": "backend"}):
+            with self.subTest(execution=execution), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                service = FakeService(root / "memory.sqlite3")
+                service.execution = execution
+                workload = IntegratedMemoryWorkload(
+                    root, "run", steps=2, retrieval_interval=2, distance_steps=1, agent_id="test",
+                    service_identity="test", retriever=service, audit=service, propagate_events=True,
+                    require_backend_execution=True,
+                )
+                with self.assertRaisesRegex(RuntimeError, "correctness or correlation"):
+                    workload.run()
+
+    def test_reconciliation_checks_backend_execution_in_audit(self):
+        options = {"propagate_events": True, "require_backend_execution": True}
+        self.service.execution = {"retrieval": "backend", "generation": "backend"}
+        self.service.interrupt_after_write = True
+        with self.assertRaises(KeyboardInterrupt):
+            self.workload(**options).run(max_actions=3)
+        self.service.interrupt_after_write = False
+        request_id = next(iter(self.service.rows))
+        self.service.executions[request_id] = {"retrieval": "not_run", "generation": "answer_cache"}
+        with self.assertRaisesRegex(RuntimeError, "audit mismatch"):
+            self.workload(**options).reconcile_pending_retrieval()
+        self.assertEqual(self.workload(**options).journal.verify()["completed_step"], 2)
+        self.service.executions[request_id] = self.service.execution
+        result = self.workload(**options).reconcile_pending_retrieval()
+        self.assertEqual(result["execution"], self.service.execution)
+        self.assertTrue(result["recovered_from_audit"])
 
     def test_interrupted_remote_call_requires_reconciliation(self):
         self.service.interrupt = True

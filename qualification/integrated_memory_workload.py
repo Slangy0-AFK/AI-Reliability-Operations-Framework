@@ -29,6 +29,7 @@ class GovernedRetrieval(Protocol):
 class RagAudit(Protocol):
     def verify_release(
         self, request_id: str, agent_id: str, answer: str, event: dict[str, Any] | None = None,
+        execution: dict[str, str] | None = None,
     ) -> None: ...
 
     def wait_for_capacity(self, agent_id: str, timeout_seconds: float, supervisor: "StopCheck | None") -> None: ...
@@ -49,6 +50,7 @@ class SQLiteRagAudit:
 
     def verify_release(
         self, request_id: str, agent_id: str, answer: str, event: dict[str, Any] | None = None,
+        execution: dict[str, str] | None = None,
     ) -> None:
         with sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True) as db:
             rows = db.execute(
@@ -56,7 +58,8 @@ class SQLiteRagAudit:
             ).fetchall()
         if (len(rows) != 1 or rows[0][0] != agent_id or rows[0][1] != "release"
                 or json.loads(rows[0][2]).get("answer") != answer
-                or (event is not None and json.loads(rows[0][2]).get("event") != event)):
+                or (event is not None and json.loads(rows[0][2]).get("event") != event)
+                or (execution is not None and json.loads(rows[0][2]).get("execution") != execution)):
             raise RuntimeError("RAG audit does not contain exactly one matching release")
 
     def wait_for_capacity(
@@ -97,6 +100,7 @@ class IntegratedMemoryWorkload:
         integration_audit_identity: str | None = None,
         retrieval_distances: tuple[int, ...] | None = None,
         record_action_distances: bool = False,
+        require_backend_execution: bool = False,
     ) -> None:
         for name, value in (("steps", steps), ("retrieval_interval", retrieval_interval)):
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -125,6 +129,8 @@ class IntegratedMemoryWorkload:
             raise ValueError("agent_id and service_identity are required")
         if not isinstance(propagate_events, bool):
             raise ValueError("propagate_events must be a boolean")
+        if not isinstance(require_backend_execution, bool) or (require_backend_execution and not propagate_events):
+            raise ValueError("backend execution verification requires event propagation")
         if integration_audit is not None and (
             not callable(integration_audit) or not propagate_events or checkpoint_authentication_key is None
             or not isinstance(integration_audit_identity, str) or not integration_audit_identity
@@ -144,6 +150,7 @@ class IntegratedMemoryWorkload:
         self.distance = distance_steps
         self.retrieval_distances = retrieval_distances
         self.record_action_distances = record_action_distances
+        self.require_backend_execution = require_backend_execution
         self.agent_id = agent_id
         self.retriever = retriever
         self.audit = audit
@@ -164,6 +171,8 @@ class IntegratedMemoryWorkload:
             config["retrieval_distances"] = list(retrieval_distances)
         if record_action_distances:
             config["action_distance_evidence"] = 1
+        if require_backend_execution:
+            config["require_backend_execution"] = True
         self.journal = QualificationJournal(
             self.directory / "journal.sqlite3", run_id, config, min_free_bytes=min_free_bytes,
             authentication_key=checkpoint_authentication_key,
@@ -208,6 +217,20 @@ class IntegratedMemoryWorkload:
             return {}
         write_action = target_step + (target_step - 1) // self.interval
         return {"distance_actions": action_number - write_action}
+
+    def _execution_evidence(self) -> dict[str, Any]:
+        if not self.require_backend_execution:
+            return {}
+        return {"execution": {"retrieval": "backend", "generation": "backend"}}
+
+    def _verify_release(self, request_id: str, answer: str, event: dict[str, Any] | None) -> None:
+        if self.require_backend_execution:
+            self.audit.verify_release(request_id, self.agent_id, answer, event,
+                                      self._execution_evidence()["execution"])
+        elif event is not None:
+            self.audit.verify_release(request_id, self.agent_id, answer, event)
+        else:
+            self.audit.verify_release(request_id, self.agent_id, answer)
 
     def _event(self, action_number: int, request_id: str, timestamp: str) -> dict[str, Any]:
         return {
@@ -358,6 +381,7 @@ class IntegratedMemoryWorkload:
                 "answer_sha256": hashlib.sha256(self._fact(target).encode()).hexdigest(), "released": True,
                 "loop_wait_seconds": wait,
                 **self._distance_evidence(action_number, target),
+                **self._execution_evidence(),
             }
             recovered = isinstance(saved, dict) and saved.get("recovered_from_audit") is True
             if self.propagate_events or recovered:
@@ -370,10 +394,7 @@ class IntegratedMemoryWorkload:
                 expected["event"] = event
             if saved != expected:
                 raise RuntimeError(f"retrieval checkpoint {action_number} is missing or corrupt")
-            if self.propagate_events:
-                self.audit.verify_release(expected["request_id"], self.agent_id, self._fact(target), event)
-            else:
-                self.audit.verify_release(expected["request_id"], self.agent_id, self._fact(target))
+            self._verify_release(expected["request_id"], self._fact(target), event if self.propagate_events else None)
 
     def _write(self, memory_step: int) -> dict[str, Any]:
         key, value = self._key(memory_step), self._fact(memory_step)
@@ -412,18 +433,18 @@ class IntegratedMemoryWorkload:
         if (result.get("status") != "PASS" or metadata.get("released") is not True
                 or ("request_id" in metadata and metadata["request_id"] != request_id)
                 or result.get("answer") != self._fact(target)
-                or (event is not None and result.get("event") != event)):
+                or (event is not None and result.get("event") != event)
+                or (self.require_backend_execution
+                    and metadata.get("execution") != self._execution_evidence()["execution"])):
             raise RuntimeError(f"governed retrieval failed correctness or correlation at action {action_number}")
-        if event is not None:
-            self.audit.verify_release(request_id, self.agent_id, self._fact(target), event)
-        else:
-            self.audit.verify_release(request_id, self.agent_id, self._fact(target))
+        self._verify_release(request_id, self._fact(target), event)
         evidence = {
             "action": action_number, "request_id": request_id, "memory_step": memory_step,
             "target_step": target, "distance_steps": memory_step - target,
             "key": key, "answer_sha256": hashlib.sha256(result["answer"].encode()).hexdigest(),
             "released": True, "loop_wait_seconds": loop_wait_seconds,
             **self._distance_evidence(action_number, target),
+            **self._execution_evidence(),
         }
         if event is not None:
             evidence["event"] = event
@@ -458,10 +479,7 @@ class IntegratedMemoryWorkload:
             supervisor.check()
         if self.retriever.health().get("status") != "PASS":
             raise RuntimeError("RAG audit chain health check failed")
-        if event is not None:
-            self.audit.verify_release(request_id, self.agent_id, self._fact(target), event)
-        else:
-            self.audit.verify_release(request_id, self.agent_id, self._fact(target))
+        self._verify_release(request_id, self._fact(target), event)
 
         evidence = {
             "action": action_number, "request_id": request_id, "memory_step": memory_step,
@@ -470,15 +488,13 @@ class IntegratedMemoryWorkload:
             "released": True, "loop_wait_seconds": intent["loop_wait_seconds"],
             "recovered_from_audit": True,
             **self._distance_evidence(action_number, target),
+            **self._execution_evidence(),
         }
         if event is not None:
             evidence["event"] = event
 
         def verify_and_checkpoint() -> dict[str, Any]:
-            if event is not None:
-                self.audit.verify_release(request_id, self.agent_id, self._fact(target), event)
-            else:
-                self.audit.verify_release(request_id, self.agent_id, self._fact(target))
+            self._verify_release(request_id, self._fact(target), event)
             name = self._checkpoint_name(action_number, "result")
             saved = self.memory.restore(name)
             original = {key: value for key, value in evidence.items() if key != "recovered_from_audit"}

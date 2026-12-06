@@ -58,6 +58,8 @@ def main() -> None:
     parser.add_argument("--checkpoint-key-file", type=Path,
                         help="owner-only file containing at least 32 bytes for checkpoint authentication")
     parser.add_argument("--propagate-events", action="store_true")
+    parser.add_argument("--require-backend-execution", action="store_true",
+                        help="reject retrieval or generation cache hits using RAG execution evidence")
     parser.add_argument("--reconcile-pending-retrieval", action="store_true",
                         help="check a lost response against the audit; do not resend it")
     parser.add_argument("--loop-wait-timeout-seconds", type=float, default=330)
@@ -109,6 +111,7 @@ def main() -> None:
         integration_audit_identity=mathmesh_url,
         retrieval_distances=tuple(args.retrieval_distances) if args.retrieval_distances is not None else None,
         record_action_distances=args.record_action_distances,
+        require_backend_execution=args.require_backend_execution,
     )
     roots = [os.getpid(), args.service_pid]
     if args.mathmesh_service_pid is not None:

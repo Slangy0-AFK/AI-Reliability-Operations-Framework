@@ -130,6 +130,15 @@ The wait occurs before the retrieval action and is not included in that
 action's journal duration; its elapsed time is stored in the retrieval
 checkpoint.
 
+With `--propagate-events --require-backend-execution`, the workload requires
+RAG's response and matching audit row to report backend calls for both
+retrieval and generation. Missing provenance, answer-cache hits and
+retrieval-cache hits stop the run; the setting is part of the immutable run
+configuration. This requires a RAG revision that records execution
+provenance and a Recall revision that exposes it. It does not prove that the
+backend is model-backed or distinguish live decoding from replay within the
+backend: those require separately verified configuration and evidence.
+
 For exact-key distance coverage, `--retrieval-distances 0 1000 4000` cycles
 through the supplied distances in memory writes; zero retrieves the current
 value. The selected distance must be smaller than the number of writes
