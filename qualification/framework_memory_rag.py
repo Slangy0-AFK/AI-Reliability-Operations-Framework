@@ -91,6 +91,61 @@ class FrameworkMemoryHybridRag(FrameworkMemorySearchRag):
         return [] if record is None else [record.value]
 
 
+class StructuredQualificationRag(FrameworkMemoryHybridRag):
+    """Extract answers from stored synthetic records; not a language model."""
+
+    def __init__(self, path: Path, *, mode: str) -> None:
+        if mode not in {"baseline", "indexed"}:
+            raise ValueError("mode must be baseline or indexed")
+        super().__init__(path)
+        self.mode = mode
+
+    def retrieve(self, query: str) -> list[str]:
+        if not isinstance(query, str) or not query.strip() or len(query) > 1024:
+            raise ValueError("query must be a non-empty string of at most 1024 characters")
+        if self.mode == "baseline" or QUERY.fullmatch(query) or COMPARE_QUERY.fullmatch(query):
+            return super().retrieve(query)
+        terms = list(dict.fromkeys(re.findall(r"(?<![A-Za-z0-9])\d+(?![A-Za-z0-9])", query)))
+        if not terms:
+            return super().retrieve(query)
+        return [record.value for record in self.store.search_lexical(terms, limit=4)]
+
+    def generate(self, query: str, chunks: list[str]) -> str:
+        if not chunks:
+            return "I cannot answer from the supplied sources."
+        if QUERY.fullmatch(query):
+            if len(chunks) != 1:
+                raise ValueError("exact-key retrieval returned multiple sources")
+            return chunks[0]
+        if COMPARE_QUERY.fullmatch(query):
+            if len(chunks) != 2:
+                raise ValueError("version comparison requires two sources")
+            return chunks[1]
+        identifiers = re.findall(r"(?:marker |asset-|group-)([0-9]+)", query)
+        if not identifiers:
+            raise ValueError("structured question lacks a recognized identifier")
+        if " not asset " in query:
+            identifiers = identifiers[:1]
+        selected = []
+        for identifier in dict.fromkeys(identifiers):
+            matches = [chunk for chunk in chunks if re.match(
+                rf"Synthetic marker {re.escape(identifier)}:", chunk
+            )]
+            if not matches:
+                raise ValueError("retrieved sources lack a requested identifier")
+            selected.append(matches[0])
+        return " ".join(selected)
+
+
+def create_structured_qualification_adapter() -> StructuredQualificationRag:
+    if os.environ.get("FRAMEWORK_MEMORY_RAG_TEST_ONLY") != "1":
+        raise RuntimeError("Framework memory RAG requires explicit test-only opt-in")
+    path = os.environ.get("FRAMEWORK_MEMORY_RAG_PATH")
+    if not path:
+        raise ValueError("FRAMEWORK_MEMORY_RAG_PATH is required")
+    return StructuredQualificationRag(Path(path), mode=os.environ.get("FRAMEWORK_MEMORY_SEARCH_MODE", "baseline"))
+
+
 def create_adapter() -> FrameworkMemoryRag:
     if os.environ.get("FRAMEWORK_MEMORY_RAG_TEST_ONLY") != "1":
         raise RuntimeError("Framework memory RAG requires explicit test-only opt-in")

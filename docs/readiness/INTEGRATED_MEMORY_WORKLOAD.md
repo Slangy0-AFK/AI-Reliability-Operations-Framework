@@ -1,5 +1,28 @@
 # Bounded integrated-memory workload
 
+## Disk-backed external-memory run
+
+`qualification/run_external_memory_300k.py` runs the structured 300,000-action
+plan on local RAG, Recall and MathMesh services. Run it once with `--side
+baseline` and once with `--side indexed`, supplying the paths shown by
+`--help`. Each side has its own owner-only state directory, credentials,
+checkpoint key and persistent PostgreSQL volume. The PostgreSQL container is
+stopped at exit but its volume is retained for audit and resume. Resume with
+the same arguments and unchanged repository revisions. The runner records
+25,000-action measurement segments and restarts RAG at action 150,000.
+
+Both modes use actual versioned SQLite records, RAG and MathMesh audit paths.
+Baseline searches the question's lexical terms; indexed mode searches its
+numeric identifiers. The extractive adapter understands only the structured
+qualification question templates and selects text from retrieved records. An
+absent exact key returns an explicit refusal. It is not semantic retrieval or
+model inference, and operation distance is not a model context length.
+Differences in results or source precision must be reported when comparing
+the modes; neither a speed target nor equivalent correctness is assumed.
+Resource checks are sampled, not hard isolation; the runner reserves 2 GiB
+host memory and 2 GiB free disk and supervises the RAG, MathMesh and database
+processes. It does not replace the stricter model preflight guard.
+
 The opt-in workload in `qualification/integrated_memory_workload.py` writes
 synthetic facts and a changing, versioned `current` value to the framework's actual
 SQLite memory and retrieves selected

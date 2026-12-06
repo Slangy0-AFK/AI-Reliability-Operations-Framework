@@ -9,7 +9,8 @@ from unittest.mock import patch
 from ai_reliability.errors import IntegrityError, PermissionDenied
 from ai_reliability.memory import MemoryStore
 from qualification.framework_memory_rag import (
-    FrameworkMemoryHybridRag, FrameworkMemoryRag, FrameworkMemorySearchRag, create_adapter,
+    FrameworkMemoryHybridRag, FrameworkMemoryRag, FrameworkMemorySearchRag, StructuredQualificationRag,
+    create_adapter,
 )
 from qualification.pretrained_memory_rag import PretrainedMemoryRag, create_adapter as create_pretrained_adapter
 from qualification.grounded_questions import build_question
@@ -146,6 +147,31 @@ class FrameworkMemoryRagTests(unittest.TestCase):
                     question = build_question(category, 1, 2, facts.__getitem__)
                     self.assertIn(facts[1], adapter.retrieve(question.query))
             self.assertIn(facts[2], adapter.retrieve(build_question("distractor", 1, 2, facts.__getitem__).query))
+
+    def test_structured_qualification_extracts_stored_sources_in_both_modes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "memory.sqlite3"
+            store = MemoryStore(path, retention_days=None)
+            facts = {
+                step: (f"Synthetic marker {step}: asset asset-{step} is assigned to group group-{step} "
+                       f"on 2021-02-02, with identifier record-{step}.")
+                for step in (11, 12, 13)
+            }
+            for step, fact in facts.items():
+                store.put(f"item-{step}", fact, "test")
+                store.put("current", fact, "test")
+            for mode in ("baseline", "indexed"):
+                adapter = StructuredQualificationRag(path, mode=mode)
+                for category in ("exact", "paraphrased", "multi-fact", "relationship", "date", "distractor"):
+                    with self.subTest(mode=mode, category=category):
+                        question = build_question(category, 11, 13, facts.__getitem__)
+                        chunks = adapter.retrieve(question.query)
+                        self.assertIn(adapter.generate(question.query, chunks), question.expected)
+                query = "retrieve memory absent-11"
+                self.assertEqual(adapter.retrieve(query), [])
+                self.assertEqual(adapter.generate(query, []), "I cannot answer from the supplied sources.")
+                with self.assertRaises(ValueError):
+                    adapter.generate("What is synthetic marker 99?", [facts[11]])
 
     def test_question_generation_receives_the_question_and_real_sources(self):
         class Tokenizer:

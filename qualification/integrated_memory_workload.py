@@ -571,7 +571,7 @@ class IntegratedMemoryWorkload:
     def _deliver_completed_audits(self, completed: int, supervisor: StopCheck | None) -> None:
         if self.outbox is None or self.integration_audit is None:
             return
-        seen: set[int] = set()
+        completed_count = 0
         pending = []
         for index, item in enumerate(self.outbox.entries()):
             if supervisor is not None and index % 1000 == 0:
@@ -580,7 +580,7 @@ class IntegratedMemoryWorkload:
                 details = json.loads(item["details"])
                 number = details["action_number"]
                 if (set(details) != {"run_id", "action_number"} or details["run_id"] != self.run_id
-                        or type(number) is not int or number < 1 or number > completed + 1 or number in seen):
+                        or type(number) is not int or number < 1 or number > completed + 1):
                     raise ValueError
                 operation, _ = self._action(number)
                 event = item["event"]
@@ -593,14 +593,16 @@ class IntegratedMemoryWorkload:
                 expected["action"] = f"memory.{operation}"
                 if item["event"] != expected:
                     raise ValueError
-                seen.add(number)
+                completed_count += number <= completed
                 if item["receipt"] is None:
                     pending.append((number, event["event_id"]))
                 elif number > completed:
                     raise ValueError
             except (AttributeError, KeyError, TypeError, ValueError, json.JSONDecodeError):
                 raise RuntimeError("integration audit outbox contains an invalid event") from None
-        if len(seen) < completed or any(number not in seen for number in range(1, completed + 1)):
+        # A deterministic event ID and the outbox primary key enforce unique
+        # action numbers, so bounded entries and this count prove continuity.
+        if completed_count != completed:
             raise RuntimeError("integration audit outbox is missing completed actions")
         if len(pending) > 1:
             raise RuntimeError("integration audit outbox has multiple pending actions")
@@ -710,29 +712,34 @@ class IntegratedMemoryWorkload:
         pending = last_step + 1
         next_is_write = (completed < self._total_actions()
                          and self._action(completed + 1) == ("write", pending))
-        observed: set[int] = set()
-        current_versions: set[int] = set()
+        observed = current_versions = 0
+        pending_item = pending_current = False
         with sqlite3.connect(self.memory.path) as db:
             for key, version, value, source, kind, checksum in db.execute(
                 "SELECT key, version, value, source, kind, checksum FROM memories"
             ):
                 if key == "current":
                     number = version
-                    versions = current_versions
                 elif isinstance(key, str) and key.startswith("item-") and key[5:].isdigit():
                     number = int(key[5:])
-                    versions = observed
                 else:
                     raise RuntimeError("unexpected memory record in qualification database")
-                if (not isinstance(number, int) or number < 1 or number in versions
+                if (not isinstance(number, int) or number < 1
                         or (key != "current" and (self._key(number) != key or version != 1))
                         or (number > last_step and not (next_is_write and number == pending))
                         or value != self._recorded_fact(number)
                         or source != "qualification-synthetic" or kind != "fact"
                         or hashlib.sha256(value.encode()).hexdigest() != checksum):
                     raise RuntimeError("qualification memory is incomplete or corrupted")
-                versions.add(number)
-        if observed != current_versions or sum(number <= last_step for number in observed) != last_step:
+                if key == "current":
+                    current_versions += number <= last_step
+                    pending_current |= number == pending
+                else:
+                    observed += number <= last_step
+                    pending_item |= number == pending
+        # The primary key guarantees uniqueness; bounded, canonical numbers plus
+        # a count of last_step prove each committed sequence is complete.
+        if observed != last_step or current_versions != last_step or pending_item != pending_current:
             raise RuntimeError("qualification memory is incomplete or corrupted")
 
     def _verify_completed_retrievals(self, completed: int) -> None:
