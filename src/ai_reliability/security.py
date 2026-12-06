@@ -50,7 +50,8 @@ class ToolGate:
                     and (approval.agent, approval.tool, approval.action, approval.resource) == (agent, tool, action, resource)
                     and approval.expires.tzinfo is not None and approval.expires.utcoffset() is not None
                     and approval.expires > current)
-        if not matching or tool not in self._tools or (all(p.approval_required for p in matching) and not approved):
+        approval_needed = action == "admin" or all(p.approval_required for p in matching)
+        if not matching or tool not in self._tools or (approval_needed and not approved):
             self.log.emit(trace_id, "security", "denied", agent=agent, tool=tool, reason="policy")
             raise PermissionError("tool request denied")
         self.log.emit(trace_id, "security", "authorized", agent=agent, tool=tool)

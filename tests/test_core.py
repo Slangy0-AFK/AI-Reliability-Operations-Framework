@@ -73,6 +73,12 @@ class SecurityTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             gate.execute("trace", "a", "t", "read", "r")
 
+    def test_admin_requires_independent_approval_even_if_policy_does_not(self):
+        gate = ToolGate([Permission("a", "t", "admin", frozenset({"r"}), self.expires, False)],
+                        {"t": lambda resource: resource}, self.log)
+        with self.assertRaises(PermissionError):
+            gate.execute("trace", "a", "t", "admin", "r")
+
 
 class DataTests(unittest.TestCase):
     def test_conflicts_duplicates_missing_and_stale(self):
