@@ -18,7 +18,10 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from synthetic_rag import DOCUMENTS
+if __package__:
+    from .synthetic_rag import DOCUMENTS
+else:
+    from synthetic_rag import DOCUMENTS
 
 HERE = Path(__file__).resolve().parent
 POSTGRES_IMAGE = "postgres@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d"
