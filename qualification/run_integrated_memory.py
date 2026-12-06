@@ -35,6 +35,8 @@ def main() -> None:
     parser.add_argument("--distance-steps", type=int, required=True)
     parser.add_argument("--max-actions", type=int)
     parser.add_argument("--propagate-events", action="store_true")
+    parser.add_argument("--reconcile-pending-retrieval", action="store_true",
+                        help="check a lost response against the audit; do not resend it")
     parser.add_argument("--loop-wait-timeout-seconds", type=float, default=330)
     parser.add_argument("--min-free-bytes", type=int, default=2 * 1024**3)
     parser.add_argument("--min-available-memory-bytes", type=int, default=4 * 1024**3)
@@ -87,7 +89,10 @@ def main() -> None:
                 raise RuntimeError(f"RAG authentication probe returned HTTP {error.code}, expected 401") from error
         except (URLError, TimeoutError) as error:
             raise RuntimeError("RAG authentication probe failed") from error
-        print(json.dumps(workload.run(max_actions=args.max_actions, supervisor=supervisor), indent=2))
+        if args.reconcile_pending_retrieval:
+            print(json.dumps(workload.reconcile_pending_retrieval(supervisor=supervisor), indent=2))
+        else:
+            print(json.dumps(workload.run(max_actions=args.max_actions, supervisor=supervisor), indent=2))
 
 
 if __name__ == "__main__":

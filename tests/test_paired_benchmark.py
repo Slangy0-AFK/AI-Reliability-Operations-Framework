@@ -26,6 +26,17 @@ class PairedBenchmarkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare_equivalent(lambda x: x, lambda x: x, 1, rounds=0)
 
+    def test_intermediate_incorrect_result_is_not_hidden_by_last_result(self):
+        calls = 0
+
+        def sometimes_wrong(value):
+            nonlocal calls
+            calls += 1
+            return value + 1 if calls == 2 else value
+
+        with self.assertRaisesRegex(ValueError, "output changed"):
+            compare_equivalent(lambda x: x, sometimes_wrong, 1, iterations=2, rounds=1)
+
 
 if __name__ == "__main__":
     unittest.main()

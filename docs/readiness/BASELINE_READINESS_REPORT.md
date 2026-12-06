@@ -9,10 +9,10 @@ preflight guard. The full-system baseline remains unestablished.
 The new `compare_equivalent` helper tests matching outputs before timing,
 alternates order, deep-copies identical inputs for both paths and stores
 individual wall/process-CPU samples plus the median-time ratio
-`baseline / project`. It validates the last result of each batch against the
-preflight reference; callers must use deterministic functions and supply
+`baseline / project`. It validates every result against the preflight
+reference; callers must use deterministic functions and supply
 appropriate numerical equivalence. Timings include copying and the operation
-but exclude output checks and preflight; process CPU excludes child processes.
+and per-call output checks but exclude preflight; process CPU excludes child processes.
 Both its success and mismatch/invalid-input paths were tested.
 
 This helper alone does not establish suitable end-to-end workloads or

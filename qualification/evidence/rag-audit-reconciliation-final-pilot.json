@@ -1,0 +1,14 @@
+{
+  "status": "PASS",
+  "backend": "extractive",
+  "memory_writes": 2,
+  "recovered_audit_rows": 1,
+  "journal_actions": 3,
+  "head_hash": "d80036cae703d48be4e42558592da8fcfc3bf7aa32474b85d0c422d091664dd1",
+  "event_verified": true,
+  "journal_action": "reconcile_retrieve",
+  "service_restarted": true,
+  "request_reissued": false,
+  "fault": "client-side response loss after receiving server response",
+  "limitations": "not a mid-write network disconnect or exactly-once proof"
+}

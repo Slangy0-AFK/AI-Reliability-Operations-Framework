@@ -20,7 +20,23 @@ On resume the journal, saved memory and completed retrieval checkpoints and
 audit rows are verified. Memory writes use idempotent batch keys. Before a
 remote request, a persistent intent is written; an interrupted or failed
 remote action stops the run and requires reconciliation rather than silently
-repeating a potentially charged request. Hashes are not authenticated and the
+repeating a potentially charged request. For a process interrupted before
+its retrieval action was journaled, stop the original client and explicitly
+invoke `--reconcile-pending-retrieval` with the original configuration. The
+command checks RAG chain health and exactly one audit release with the expected
+answer and event, then journals the result without sending another request.
+An audit-reconstructed result is marked `recovered_from_audit`. A checkpoint
+already saved before the interruption is preserved. The journal action is
+`reconcile_retrieve`; its duration is recovery time, not the lost request's
+retrieval latency, and must not be used as a live retrieval-speed sample.
+Missing or mismatched
+audit evidence stops reconciliation; an action already journaled as failed
+requires manual investigation and cannot be automatically reconciled. Older
+intents without a recorded loop-wait duration also require manual handling.
+The RAG health check and database read are separate, non-atomic operations;
+the service and supplied audit database must actually correspond. A matching
+row proves neither exactly-once effects nor delivery to the original client.
+Hashes are not authenticated and the
 separate databases are not a distributed transaction. Only clean interruption
 between actions resumes automatically.
 
@@ -54,6 +70,11 @@ to use the pretrained backend; this requires 4 GiB available memory at
 preflight and has not yet been verified for this workload.
 [Pilot evidence](../../qualification/evidence/integrated-memory-resume-pilot.json)
 records the extractive pass and the blocked pretrained attempt.
+`qualification/rag_reconciliation_probe.py` separately exercises the explicit
+reconciliation path using an actual disposable RAG service, synthetic data and
+a deliberately discarded response after receipt; it does not simulate a
+mid-write network disconnect or use a model. See
+[reconciliation evidence](../../qualification/evidence/rag-audit-reconciliation-final-pilot.json).
 The authenticated rehearsal used local RAG commit
 `13d1d0b7526a69b948e6d0018dfb0e7a44b455c5` and Recall commit
 `7b88838123ccfe43d56d5370a8b3fc271a97fab5`; those commits must be made

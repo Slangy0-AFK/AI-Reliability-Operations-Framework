@@ -1,4 +1,5 @@
 import sqlite3
+import json
 import tempfile
 import time
 import unittest
@@ -13,6 +14,10 @@ class FakeService:
         self.store = MemoryStore(path, retention_days=None)
         self.rows = {}
         self.interrupt = interrupt
+        self.interrupt_after_write = False
+
+    def health(self):
+        return {"status": "PASS"}
 
     def govern_query(self, agent_id, query, experiment_id, **kwargs):
         if self.interrupt:
@@ -20,6 +25,8 @@ class FakeService:
         answer = self.store.get(query.removeprefix("retrieve memory ")).value
         event = kwargs.get("event")
         self.rows[experiment_id] = (agent_id, answer, event)
+        if self.interrupt_after_write:
+            raise KeyboardInterrupt()
         result = {"status": "PASS", "response_metadata": {"released": True}, "answer": answer}
         if event is not None:
             result["event"] = event
@@ -100,6 +107,68 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "failed action"):
             self.workload().run()
         self.assertEqual(self.service.rows, {})
+
+    def test_reconcile_committed_remote_action_without_resending(self):
+        self.service.interrupt_after_write = True
+        with self.assertRaises(KeyboardInterrupt):
+            self.workload(propagate_events=True).run(max_actions=3)
+        self.service.interrupt_after_write = False
+        workload = self.workload(propagate_events=True)
+        recovered = workload.reconcile_pending_retrieval()
+        self.assertTrue(recovered["recovered_from_audit"])
+        self.assertEqual(len(self.service.rows), 1)
+        with sqlite3.connect(workload.journal.path) as db:
+            payload = json.loads(db.execute(
+                "SELECT payload FROM qualification_actions WHERE step=3"
+            ).fetchone()[0])
+        self.assertEqual(payload["action"], "reconcile_retrieve")
+        self.assertTrue(self.workload(propagate_events=True).run()["complete"])
+        self.assertEqual(len(self.service.rows), 2)
+
+    def test_reconciliation_missing_audit_does_not_advance_or_retry(self):
+        self.service.interrupt = True
+        with self.assertRaises(KeyboardInterrupt):
+            self.workload().run(max_actions=3)
+        self.service.interrupt = False
+        workload = self.workload()
+        with self.assertRaisesRegex(RuntimeError, "audit mismatch"):
+            workload.reconcile_pending_retrieval()
+        self.assertEqual(workload.journal.verify()["completed_step"], 2)
+        self.assertEqual(self.service.rows, {})
+
+    def test_reconcile_after_result_checkpoint_but_before_journal_commit(self):
+        workload = self.workload(propagate_events=True)
+        checkpoint = workload.memory.checkpoint
+
+        def interrupt_after_result(name, state):
+            checkpoint(name, state)
+            if name.endswith(":result:3"):
+                raise KeyboardInterrupt()
+
+        workload.memory.checkpoint = interrupt_after_result
+        with self.assertRaises(KeyboardInterrupt):
+            workload.run(max_actions=3)
+        recovered = self.workload(propagate_events=True).reconcile_pending_retrieval()
+        self.assertNotIn("recovered_from_audit", recovered)
+        self.assertEqual(len(self.service.rows), 1)
+        self.assertTrue(self.workload(propagate_events=True).run()["complete"])
+
+    def test_reconciliation_rejects_unhealthy_chain_and_corrupt_audit(self):
+        self.service.interrupt_after_write = True
+        with self.assertRaises(KeyboardInterrupt):
+            self.workload(propagate_events=True).run(max_actions=3)
+        self.service.interrupt_after_write = False
+        self.service.health = lambda: {"status": "FAIL"}
+        workload = self.workload(propagate_events=True)
+        with self.assertRaisesRegex(RuntimeError, "chain health"):
+            workload.reconcile_pending_retrieval()
+        self.service.health = lambda: {"status": "PASS"}
+        request_id = next(iter(self.service.rows))
+        agent, answer, event = self.service.rows[request_id]
+        self.service.rows[request_id] = (agent, answer, {**event, "action": "wrong"})
+        with self.assertRaisesRegex(RuntimeError, "audit mismatch"):
+            workload.reconcile_pending_retrieval()
+        self.assertEqual(workload.journal.verify()["completed_step"], 2)
 
     def test_interrupted_memory_write_replays_without_duplicate_versions(self):
         workload = self.workload()

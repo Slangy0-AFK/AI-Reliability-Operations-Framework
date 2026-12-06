@@ -16,6 +16,8 @@ from ai_reliability.resource_supervisor import ResourceSample
 
 
 class GovernedRetrieval(Protocol):
+    def health(self) -> dict[str, Any]: ...
+
     def govern_query(
         self, agent_id: str, query: str, experiment_id: str, *,
         include_answer: bool = False, timeout_seconds: float = 30.0,
@@ -158,6 +160,36 @@ class IntegratedMemoryWorkload:
             "source": "framework", "action": "memory.retrieve",
         }
 
+    def _checked_intent(
+        self, action_number: int, request_id: str, *, require_wait: bool,
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        intent = self.memory.restore(self._checkpoint_name(action_number, "intent"))
+        if not isinstance(intent, dict):
+            raise RuntimeError(f"retrieval intent {action_number} is missing or corrupt")
+        expected = {"request_id": request_id, "action": action_number}
+        wait = intent.get("loop_wait_seconds")
+        if "loop_wait_seconds" in intent:
+            if (isinstance(wait, bool) or not isinstance(wait, (int, float))
+                    or not math.isfinite(wait) or wait < 0):
+                raise RuntimeError(f"retrieval intent {action_number} has invalid wait time")
+            expected["loop_wait_seconds"] = wait
+        elif require_wait:
+            raise RuntimeError(f"retrieval intent {action_number} lacks reconciliation data")
+        event = intent.get("event") if self.propagate_events else None
+        if self.propagate_events:
+            timestamp = event.get("occurred_at") if isinstance(event, dict) else None
+            try:
+                parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            except (ValueError, AttributeError):
+                raise RuntimeError(f"retrieval event {action_number} has invalid timestamp") from None
+            if (parsed.tzinfo is None or parsed.utcoffset() != timezone.utc.utcoffset(parsed)
+                    or event != self._event(action_number, request_id, timestamp)):
+                raise RuntimeError(f"retrieval event {action_number} is corrupt")
+            expected["event"] = event
+        if intent != expected:
+            raise RuntimeError(f"retrieval intent {action_number} is corrupt")
+        return intent, event
+
     def _check_failed_actions(self) -> None:
         with sqlite3.connect(self.journal.path) as db:
             for step, payload in db.execute(
@@ -214,19 +246,14 @@ class IntegratedMemoryWorkload:
                 "answer_sha256": hashlib.sha256(self._fact(target).encode()).hexdigest(), "released": True,
                 "loop_wait_seconds": wait,
             }
+            recovered = isinstance(saved, dict) and saved.get("recovered_from_audit") is True
+            if self.propagate_events or recovered:
+                intent, event = self._checked_intent(action_number, expected["request_id"], require_wait=recovered)
+                if recovered:
+                    if intent["loop_wait_seconds"] != wait:
+                        raise RuntimeError(f"retrieval checkpoint {action_number} has inconsistent wait time")
+                    expected["recovered_from_audit"] = True
             if self.propagate_events:
-                intent = self.memory.restore(self._checkpoint_name(action_number, "intent"))
-                event = intent.get("event") if isinstance(intent, dict) else None
-                timestamp = event.get("occurred_at") if isinstance(event, dict) else None
-                try:
-                    parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-                except (ValueError, AttributeError):
-                    raise RuntimeError(f"retrieval event {action_number} has invalid timestamp") from None
-                if (parsed.tzinfo is None or parsed.utcoffset() != timezone.utc.utcoffset(parsed)
-                        or event != self._event(action_number, expected["request_id"], timestamp)
-                        or intent != {"request_id": expected["request_id"],
-                                      "action": action_number, "event": event}):
-                    raise RuntimeError(f"retrieval event {action_number} is corrupt")
                 expected["event"] = event
             if saved != expected:
                 raise RuntimeError(f"retrieval checkpoint {action_number} is missing or corrupt")
@@ -253,7 +280,8 @@ class IntegratedMemoryWorkload:
         intent = self._checkpoint_name(action_number, "intent")
         if self.memory.restore(intent) is not None:
             raise RuntimeError(f"remote action {action_number} has an unresolved request intent")
-        intent_data = {"request_id": request_id, "action": action_number}
+        intent_data = {"request_id": request_id, "action": action_number,
+                       "loop_wait_seconds": loop_wait_seconds}
         event = None
         if self.propagate_events:
             event = self._event(action_number, request_id, datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
@@ -286,6 +314,66 @@ class IntegratedMemoryWorkload:
         if self.memory.restore(self._checkpoint_name(action_number, "result")) != evidence:
             raise RuntimeError("retrieval checkpoint verification failed")
         return evidence
+
+    def reconcile_pending_retrieval(self, *, supervisor: StopCheck | None = None) -> dict[str, Any]:
+        """Record one interrupted retrieval only after checking its persisted audit."""
+        state = self.journal.verify()
+        self._check_failed_actions()
+        completed = state["completed_step"]
+        total_actions = self.steps + self.steps // self.interval
+        if completed >= total_actions or self._action(completed + 1)[0] != "retrieve":
+            raise RuntimeError("the next journal action is not a pending retrieval")
+        self._verify_memory(completed)
+        self._verify_completed_retrievals(completed)
+        action_number = completed + 1
+        memory_step = self._action(action_number)[1]
+        key, target = self._retrieval_target(memory_step)
+        request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{self.run_id}:{action_number}"))
+        intent, event = self._checked_intent(action_number, request_id, require_wait=True)
+        if supervisor is not None:
+            supervisor.check()
+        if self.retriever.health().get("status") != "PASS":
+            raise RuntimeError("RAG audit chain health check failed")
+        if event is not None:
+            self.audit.verify_release(request_id, self.agent_id, self._fact(target), event)
+        else:
+            self.audit.verify_release(request_id, self.agent_id, self._fact(target))
+
+        evidence = {
+            "action": action_number, "request_id": request_id, "memory_step": memory_step,
+            "target_step": target, "distance_steps": memory_step - target, "key": key,
+            "answer_sha256": hashlib.sha256(self._fact(target).encode()).hexdigest(),
+            "released": True, "loop_wait_seconds": intent["loop_wait_seconds"],
+            "recovered_from_audit": True,
+        }
+        if event is not None:
+            evidence["event"] = event
+
+        def verify_and_checkpoint() -> dict[str, Any]:
+            if event is not None:
+                self.audit.verify_release(request_id, self.agent_id, self._fact(target), event)
+            else:
+                self.audit.verify_release(request_id, self.agent_id, self._fact(target))
+            name = self._checkpoint_name(action_number, "result")
+            saved = self.memory.restore(name)
+            original = {key: value for key, value in evidence.items() if key != "recovered_from_audit"}
+            if saved is not None and saved not in (evidence, original):
+                raise RuntimeError("existing retrieval checkpoint differs from audit recovery")
+            if saved is None:
+                self.memory.checkpoint(name, evidence)
+                saved = evidence
+            if self.memory.restore(name) != saved:
+                raise RuntimeError("retrieval checkpoint verification failed")
+            return saved
+
+        result = self.journal.run_step(
+            action_number, "framework", "Recall/RAG", "reconcile_retrieve",
+            {"memory_step": memory_step, "distance_steps": self.distance}, verify_and_checkpoint,
+            integration="Recall/RAG",
+            resource_sampler=(lambda: self._resource_sample(supervisor)) if supervisor else None,
+        )
+        self.journal.verify()
+        return result
 
     @staticmethod
     def _resource_sample(supervisor: StopCheck) -> dict[str, Any]:
