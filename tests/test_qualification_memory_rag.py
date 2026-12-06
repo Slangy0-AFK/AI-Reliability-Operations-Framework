@@ -8,7 +8,9 @@ from unittest.mock import patch
 
 from ai_reliability.errors import IntegrityError, PermissionDenied
 from ai_reliability.memory import MemoryStore
-from qualification.framework_memory_rag import FrameworkMemoryRag, FrameworkMemorySearchRag, create_adapter
+from qualification.framework_memory_rag import (
+    FrameworkMemoryHybridRag, FrameworkMemoryRag, FrameworkMemorySearchRag, create_adapter,
+)
 from qualification.pretrained_memory_rag import PretrainedMemoryRag, create_adapter as create_pretrained_adapter
 from qualification.supervised_small_model_probe import main as supervised_model_probe
 
@@ -94,6 +96,26 @@ class FrameworkMemoryRagTests(unittest.TestCase):
                 adapter.retrieve("Find silver.")
             with self.assertRaises(ValueError):
                 FrameworkMemorySearchRag(path).retrieve("the and or")
+
+    def test_hybrid_backend_reads_current_key_and_searches_multiple_facts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "memory.sqlite3"
+            store = MemoryStore(path, retention_days=None)
+            store.put("current", "The amber vault contains cobalt marbles.", "test")
+            store.put("current", "The amber vault contains silver marbles.", "test")
+            store.put("relay", "The copper relay connects the north station.", "test")
+            adapter = FrameworkMemoryHybridRag(path)
+            self.assertEqual(adapter.retrieve("retrieve memory current"),
+                             ["The amber vault contains silver marbles."])
+            self.assertEqual(adapter.retrieve("retrieve memory missing"), [])
+            results = adapter.retrieve("What connects the amber vault and copper relay?")
+            self.assertIn("The amber vault contains silver marbles.", results)
+            self.assertIn("The copper relay connects the north station.", results)
+            self.assertNotIn("The amber vault contains cobalt marbles.", results)
+            store.delete("current")
+            self.assertEqual(adapter.retrieve("retrieve memory current"), [])
+            with self.assertRaises(ValueError):
+                adapter.retrieve("retrieve memory " + "x" * 1025)
 
     def test_question_generation_receives_the_question_and_real_sources(self):
         class Tokenizer:
@@ -214,6 +236,10 @@ class FrameworkMemoryRagTests(unittest.TestCase):
                 self.assertEqual(adapter.runner.initialization, {
                     "model_id": "small", "revision": "small-revision", "precision": "float32",
                 })
+            with patch.dict(os.environ, {"FRAMEWORK_RAG_RETRIEVAL_MODE": "hybrid"}), \
+                 patch("qualification.pretrained_memory_rag.FrameworkMemoryHybridRag", return_value=object()):
+                adapter = create_pretrained_adapter()
+                self.assertEqual(adapter.answer_mode, "question")
             for name, value in (("FRAMEWORK_RAG_MAX_TOKENS", "8193"),
                                 ("FRAMEWORK_RAG_MAX_NEW_TOKENS", "200"),
                                 ("FRAMEWORK_RAG_MAX_REQUEST_BYTES", "536870913"),

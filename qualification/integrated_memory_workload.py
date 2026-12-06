@@ -15,6 +15,7 @@ from ai_reliability.integration_outbox import IntegrationOutbox
 from ai_reliability.memory import MemoryStore
 from ai_reliability.qualification_journal import QualificationJournal
 from ai_reliability.resource_supervisor import ResourceSample
+from qualification.grounded_questions import GroundedQuestion, build_question, score_answer
 
 
 class GovernedRetrieval(Protocol):
@@ -34,6 +35,8 @@ class RagAudit(Protocol):
     ) -> None: ...
 
     def wait_for_capacity(self, agent_id: str, timeout_seconds: float, supervisor: "StopCheck | None") -> None: ...
+
+    def read_decision(self, request_id: str, agent_id: str, event: dict[str, Any]) -> dict[str, Any]: ...
 
 
 class StopCheck(Protocol):
@@ -62,6 +65,32 @@ class SQLiteRagAudit:
                 or (event is not None and json.loads(rows[0][2]).get("event") != event)
                 or (execution is not None and json.loads(rows[0][2]).get("execution") != execution)):
             raise RuntimeError("RAG audit does not contain exactly one matching release")
+
+    def read_decision(self, request_id: str, agent_id: str, event: dict[str, Any]) -> dict[str, Any]:
+        with sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True) as db:
+            rows = db.execute(
+                "SELECT agent_id, decision, payload FROM log WHERE request_id=?", (request_id,)
+            ).fetchall()
+        if len(rows) != 1 or rows[0][0] != agent_id:
+            raise RuntimeError("RAG audit does not contain exactly one matching decision")
+        payload = json.loads(rows[0][2])
+        if not isinstance(payload, dict) or payload.get("event") != event:
+            raise RuntimeError("RAG audit event does not match the request")
+        released = payload.get("released")
+        execution = payload.get("execution")
+        reason = payload.get("reason")
+        if (type(released) is not bool or rows[0][1] != ("release" if released else "hold")
+                or not isinstance(execution, dict) or set(execution) != {"retrieval", "generation"}
+                or execution["retrieval"] not in ("not_run", "backend", "retrieval_cache")
+                or execution["generation"] not in ("not_run", "backend", "answer_cache")
+                or (reason is not None and not isinstance(reason, str))
+                or (released and not isinstance(payload.get("answer"), str))
+                or (not released and "answer" in payload)):
+            raise RuntimeError("RAG audit decision has invalid content")
+        return {
+            "released": released, "answer": payload.get("answer"), "reason": reason,
+            "execution": execution,
+        }
 
     def wait_for_capacity(
         self, agent_id: str, timeout_seconds: float, supervisor: StopCheck | None,
@@ -102,6 +131,7 @@ class IntegratedMemoryWorkload:
         retrieval_distances: tuple[int, ...] | None = None,
         retrieval_action_distances: tuple[int, ...] | None = None,
         retrieval_plan: tuple[tuple[int, int], ...] | None = None,
+        retrieval_categories: tuple[str, ...] | None = None,
         record_action_distances: bool = False,
         require_backend_execution: bool = False,
     ) -> None:
@@ -153,6 +183,21 @@ class IntegratedMemoryWorkload:
                 target = action - distance
                 if target < 1 or target in action_set:
                     raise ValueError(f"action distance {distance} does not identify a stored write at action {action}")
+        if retrieval_categories is not None:
+            allowed = {"exact", "paraphrased", "multi-fact", "updated-fact", "negative-control"}
+            if (retrieval_plan is None or not isinstance(retrieval_categories, tuple)
+                    or len(retrieval_categories) != len(retrieval_plan)
+                    or any(not isinstance(category, str) or category not in allowed
+                           for category in retrieval_categories)):
+                raise ValueError("retrieval categories must match the explicit retrieval plan")
+            for index, ((action, distance), category) in enumerate(zip(retrieval_plan, retrieval_categories)):
+                target_action = action - distance
+                target_step = target_action - bisect_left(actions, target_action)
+                current_step = action - index - 1
+                if category in {"multi-fact", "updated-fact"} and target_step >= current_step:
+                    raise ValueError(f"{category} requires later stored history at action {action}")
+            if not propagate_events or not require_backend_execution or checkpoint_authentication_key is None:
+                raise ValueError("grounded retrieval requires events, backend verification and authenticated checkpoints")
         if not isinstance(record_action_distances, bool) or (
             record_action_distances and retrieval_distances is None
             and retrieval_action_distances is None and retrieval_plan is None
@@ -186,6 +231,7 @@ class IntegratedMemoryWorkload:
         self.retrieval_distances = retrieval_distances
         self.retrieval_action_distances = retrieval_action_distances
         self.retrieval_plan = retrieval_plan
+        self.retrieval_categories = retrieval_categories
         self._planned_actions = tuple(action for action, _ in retrieval_plan) if retrieval_plan else ()
         self.record_action_distances = record_action_distances
         self.require_backend_execution = require_backend_execution
@@ -212,6 +258,8 @@ class IntegratedMemoryWorkload:
             config["retrieval_action_distances"] = list(retrieval_action_distances)
         if retrieval_plan is not None:
             config["retrieval_plan"] = [list(item) for item in retrieval_plan]
+        if retrieval_categories is not None:
+            config["retrieval_categories"] = list(retrieval_categories)
         if record_action_distances:
             config["action_distance_evidence"] = 1
         if require_backend_execution:
@@ -302,6 +350,69 @@ class IntegratedMemoryWorkload:
             self.audit.verify_release(request_id, self.agent_id, answer, event)
         else:
             self.audit.verify_release(request_id, self.agent_id, answer)
+
+    def _question(self, action_number: int, memory_step: int) -> GroundedQuestion:
+        if self.retrieval_categories is None:
+            raise RuntimeError("grounded retrieval is not configured")
+        index = bisect_left(self._planned_actions, action_number)
+        if index >= len(self._planned_actions) or self._planned_actions[index] != action_number:
+            raise RuntimeError("retrieval action is absent from the configured plan")
+        _, target = self._retrieval_target(action_number, memory_step)
+        question = build_question(self.retrieval_categories[index], target, memory_step, self._fact)
+        for key in question.required_keys:
+            record = self.memory.get(key)
+            if key.startswith("absent-"):
+                if record is not None:
+                    raise RuntimeError("negative-control key is unexpectedly present")
+            elif key == "current":
+                with sqlite3.connect(self.memory.path) as db:
+                    row = db.execute(
+                        "SELECT value, checksum FROM memories WHERE key='current' AND version=?", (memory_step,)
+                    ).fetchone()
+                value = self._fact(memory_step)
+                if row != (value, hashlib.sha256(value.encode()).hexdigest()):
+                    raise RuntimeError("current memory does not match the stored ground truth")
+            else:
+                step = int(key.removeprefix("item-"))
+                if record is None or record.version != 1 or record.value != self._fact(step):
+                    raise RuntimeError("memory fact does not match the stored ground truth")
+        if question.category == "updated-fact":
+            with sqlite3.connect(self.memory.path) as db:
+                row = db.execute(
+                    "SELECT value, checksum FROM memories WHERE key='current' AND version=?", (target,)
+                ).fetchone()
+            old_value = self._fact(target)
+            if row != (old_value, hashlib.sha256(old_value.encode()).hexdigest()):
+                raise RuntimeError("prior current version does not match the stored ground truth")
+        return question
+
+    def _grounded_evidence(
+        self, action_number: int, memory_step: int, wait: float, event: dict[str, Any],
+        decision: dict[str, Any], *, recovered: bool = False,
+    ) -> dict[str, Any]:
+        question = self._question(action_number, memory_step)
+        execution = decision.get("execution")
+        if (not isinstance(execution, dict)
+                or execution.get("retrieval") == "retrieval_cache"
+                or execution.get("generation") == "answer_cache"):
+            raise RuntimeError("grounded retrieval used a cache or lacks execution evidence")
+        if decision.get("released") is True and execution != {"retrieval": "backend", "generation": "backend"}:
+            raise RuntimeError("released grounded answer lacks backend execution")
+        _, target = self._retrieval_target(action_number, memory_step)
+        evidence = {
+            "action": action_number, "request_id": event["correlation_id"], "memory_step": memory_step,
+            "target_step": target, "distance_steps": memory_step - target,
+            **self._distance_evidence(action_number, target),
+            "distance_kind": ("anchor" if question.category in {"negative-control", "updated-fact"}
+                              else "target"),
+            "category": question.category, "query": question.query, "expected": list(question.expected),
+            "answer": decision["answer"], "released": decision["released"], "reason": decision["reason"],
+            "execution": execution, "outcome": score_answer(question, decision["released"], decision["answer"]),
+            "loop_wait_seconds": wait, "event": event,
+        }
+        if recovered:
+            evidence["recovered_from_audit"] = True
+        return evidence
 
     def _event(self, action_number: int, request_id: str, timestamp: str) -> dict[str, Any]:
         return {
@@ -477,6 +588,19 @@ class IntegratedMemoryWorkload:
             if (isinstance(wait, bool) or not isinstance(wait, (int, float))
                     or not math.isfinite(wait) or wait < 0):
                 raise RuntimeError(f"retrieval checkpoint {action_number} has invalid wait time")
+            if self.retrieval_categories is not None:
+                request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{self.run_id}:{action_number}"))
+                intent, event = self._checked_intent(action_number, request_id, require_wait=True)
+                if event is None or intent["loop_wait_seconds"] != wait:
+                    raise RuntimeError(f"retrieval checkpoint {action_number} has inconsistent intent")
+                decision = self.audit.read_decision(request_id, self.agent_id, event)
+                expected_question = self._grounded_evidence(
+                    action_number, memory_step, wait, event, decision,
+                    recovered=saved.get("recovered_from_audit") is True,
+                )
+                if saved != expected_question:
+                    raise RuntimeError(f"retrieval checkpoint {action_number} is missing or corrupt")
+                continue
             expected = {
                 "action": action_number,
                 "request_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{self.run_id}:{action_number}")),
@@ -515,6 +639,7 @@ class IntegratedMemoryWorkload:
     def _retrieve(self, action_number: int, memory_step: int, loop_wait_seconds: float,
                   integration_event: dict[str, Any] | None = None) -> dict[str, Any]:
         key, target = self._retrieval_target(action_number, memory_step)
+        question = self._question(action_number, memory_step) if self.retrieval_categories is not None else None
         request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{self.run_id}:{action_number}"))
         intent = self._checkpoint_name(action_number, "intent")
         if self.memory.restore(intent) is not None:
@@ -530,10 +655,26 @@ class IntegratedMemoryWorkload:
         self.memory.checkpoint(intent, intent_data)
         event_options = {"event": event} if event is not None else {}
         result = self.retriever.govern_query(
-            self.agent_id, f"retrieve memory {key}", request_id,
+            self.agent_id, question.query if question is not None else f"retrieve memory {key}", request_id,
             include_answer=True, timeout_seconds=120, **event_options,
         )
         metadata = result.get("response_metadata", {})
+        if question is not None:
+            if (event is None or result.get("status") != "PASS" or result.get("event") != event
+                    or not isinstance(metadata, dict) or type(metadata.get("released")) is not bool
+                    or ("request_id" in metadata and metadata["request_id"] != request_id)):
+                raise RuntimeError(f"governed question failed correlation at action {action_number}")
+            decision = self.audit.read_decision(request_id, self.agent_id, event)
+            if (decision["released"] != metadata["released"] or decision["answer"] != result.get("answer")
+                    or decision["reason"] != metadata.get("reason")
+                    or decision["execution"] != metadata.get("execution")):
+                raise RuntimeError(f"governed question response differs from audit at action {action_number}")
+            evidence = self._grounded_evidence(action_number, memory_step, loop_wait_seconds, event, decision)
+            name = self._checkpoint_name(action_number, "result")
+            self.memory.checkpoint(name, evidence)
+            if self.memory.restore(name) != evidence:
+                raise RuntimeError("retrieval checkpoint verification failed")
+            return evidence
         if (result.get("status") != "PASS" or metadata.get("released") is not True
                 or ("request_id" in metadata and metadata["request_id"] != request_id)
                 or result.get("answer") != self._fact(target)
@@ -574,6 +715,13 @@ class IntegratedMemoryWorkload:
             supervisor.check()
         if self.retriever.health().get("status") != "PASS":
             raise RuntimeError("RAG audit chain health check failed")
+        if self.retrieval_categories is not None:
+            if event is None:
+                raise RuntimeError("grounded retrieval event is missing")
+            decision = self.audit.read_decision(request_id, self.agent_id, event)
+            return self._grounded_evidence(
+                action_number, memory_step, intent["loop_wait_seconds"], event, decision, recovered=True
+            ), event
         self._verify_release(request_id, self._fact(target), event)
 
         evidence = {
@@ -590,7 +738,17 @@ class IntegratedMemoryWorkload:
         return evidence, event
 
     def _save_recovery_result(self, evidence: dict[str, Any], event: dict[str, Any] | None) -> dict[str, Any]:
-        self._verify_release(evidence["request_id"], self._fact(evidence["target_step"]), event)
+        if self.retrieval_categories is not None:
+            if event is None:
+                raise RuntimeError("grounded retrieval event is missing")
+            decision = self.audit.read_decision(evidence["request_id"], self.agent_id, event)
+            if self._grounded_evidence(
+                evidence["action"], evidence["memory_step"], evidence["loop_wait_seconds"],
+                event, decision, recovered=True,
+            ) != evidence:
+                raise RuntimeError("grounded retrieval audit changed during recovery")
+        else:
+            self._verify_release(evidence["request_id"], self._fact(evidence["target_step"]), event)
         name = self._checkpoint_name(evidence["action"], "result")
         saved = self.memory.restore(name)
         original = {key: value for key, value in evidence.items() if key != "recovered_from_audit"}
@@ -733,6 +891,8 @@ class IntegratedMemoryWorkload:
             "recovered_failed_actions": recovered_failures,
             "all_journaled_actions_passed": state["completed_step"] == total_actions and recovered_failures == 0,
             "retrieval_scope": (
+                "grounded external-memory questions; distances in journal actions, not tokens or model context"
+                if self.retrieval_categories is not None else
                 "exact-key external memory; distances in writes and journal actions, not tokens or model context"
                 if self.record_action_distances else
                 "exact-key external memory; distance in writes, not tokens or model context"

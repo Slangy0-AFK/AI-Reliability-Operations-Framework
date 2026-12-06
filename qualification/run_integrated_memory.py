@@ -57,6 +57,9 @@ def main() -> None:
                            help="cycle exact journal-action distances to stored write actions")
     distances.add_argument("--retrieval-plan", type=Path,
                            help="JSON array of [retrieval action, action distance] pairs")
+    parser.add_argument("--retrieval-categories", nargs="+",
+                        choices=("exact", "paraphrased", "multi-fact", "updated-fact", "negative-control"),
+                        help="one grounded question category per explicit retrieval-plan entry")
     parser.add_argument("--record-action-distances", action="store_true",
                         help="also record retrieval distance in journal actions")
     parser.add_argument("--max-actions", type=int)
@@ -134,6 +137,7 @@ def main() -> None:
         retrieval_action_distances=(tuple(args.retrieval_action_distances)
                                     if args.retrieval_action_distances is not None else None),
         retrieval_plan=plan,
+        retrieval_categories=tuple(args.retrieval_categories) if args.retrieval_categories is not None else None,
         record_action_distances=args.record_action_distances,
         require_backend_execution=args.require_backend_execution,
     )

@@ -52,6 +52,39 @@ class FakeService:
         return None
 
 
+class FakeGroundedService(FakeService):
+    def govern_query(self, agent_id, query, experiment_id, **kwargs):
+        event = kwargs["event"]
+        if query == "retrieve memory item-1":
+            answer = self.store.get("item-1").value
+        elif query.startswith("What is"):
+            answer = "incorrect answer"
+        elif query.startswith("Give"):
+            answer = None
+        elif query == "retrieve memory current":
+            answer = self.store.get("current").value
+        else:
+            answer = "invented answer"
+        decision = {
+            "released": answer is not None, "answer": answer,
+            "reason": "rag" if answer is not None else "citation_check",
+            "execution": {"retrieval": "backend", "generation": "backend"},
+        }
+        self.rows[experiment_id] = (agent_id, decision, event)
+        if self.interrupt_after_write:
+            raise KeyboardInterrupt()
+        return {
+            "status": "PASS", "event": event, "answer": answer,
+            "response_metadata": {key: value for key, value in decision.items() if key != "answer"},
+        }
+
+    def read_decision(self, request_id, agent_id, event):
+        row = self.rows.get(request_id)
+        if row is None or row[0] != agent_id or row[2] != event:
+            raise RuntimeError("audit mismatch")
+        return row[1]
+
+
 class IntegratedMemoryWorkloadTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -138,6 +171,45 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         last = self.service.store.restore("qualification:run-1:result:7")
         self.assertEqual((last["key"], last["distance_actions"]), ("item-1", 6))
         self.assertEqual(len(self.service.rows), 3)
+
+    def test_grounded_questions_score_audited_decisions_and_survive_resume(self):
+        self.service = FakeGroundedService(self.root / "memory.sqlite3")
+        options = {
+            "steps": 4, "retrieval_plan": ((3, 2), (4, 3), (7, 6), (8, 7), (9, 8)),
+            "retrieval_categories": ("exact", "paraphrased", "multi-fact", "updated-fact", "negative-control"),
+            "checkpoint_authentication_key": b"k" * 32, "propagate_events": True,
+            "require_backend_execution": True,
+        }
+        self.workload(**options).run(max_actions=3)
+        self.assertTrue(self.workload(**options).run()["complete"])
+        results = [self.workload(**options).memory.restore(f"qualification:run-1:result:{n}")
+                   for n in (3, 4, 7, 8, 9)]
+        self.assertEqual([result["outcome"] for result in results],
+                         ["correct", "incorrect", "missing", "correct", "false_retrieval"])
+        self.assertEqual([result["distance_kind"] for result in results],
+                         ["target", "target", "target", "anchor", "anchor"])
+        self.assertTrue(self.workload(**options).run()["complete"])
+        self.service.rows[results[0]["request_id"]][1]["answer"] = "tampered"
+        with self.assertRaisesRegex(RuntimeError, "corrupt"):
+            self.workload(**options).run()
+
+    def test_grounded_interrupted_retrieval_is_recovered_from_audit(self):
+        self.service = FakeGroundedService(self.root / "memory.sqlite3")
+        options = {
+            "steps": 2, "retrieval_plan": ((3, 2),), "retrieval_categories": ("exact",),
+            "checkpoint_authentication_key": b"k" * 32, "propagate_events": True,
+            "require_backend_execution": True,
+        }
+        self.workload(**options).run(max_actions=2)
+        self.service.interrupt_after_write = True
+        with self.assertRaises(KeyboardInterrupt):
+            self.workload(**options).run()
+        self.service.interrupt_after_write = False
+        result = self.workload(**options).reconcile_pending_retrieval()
+        self.assertEqual(result["outcome"], "correct")
+        self.assertTrue(result["recovered_from_audit"])
+        self.assertTrue(self.workload(**options).run()["complete"])
+        self.assertEqual(len(self.service.rows), 1)
 
     def test_explicit_retrieval_plan_rejects_bad_targets_and_order(self):
         for plan in (((1, 1),), ((3, 2), (4, 1)), ((4, 3), (3, 2)),

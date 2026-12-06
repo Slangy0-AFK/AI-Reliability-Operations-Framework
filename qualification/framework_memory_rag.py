@@ -65,6 +65,19 @@ class FrameworkMemorySearchRag:
         return " ".join(chunks)
 
 
+class FrameworkMemoryHybridRag(FrameworkMemorySearchRag):
+    """Use exact-key lookup for explicit memory commands, lexical search otherwise."""
+
+    def retrieve(self, query: str) -> list[str]:
+        if not isinstance(query, str) or not query.strip() or len(query) > 1024:
+            raise ValueError("query must be a non-empty string of at most 1024 characters")
+        match = QUERY.fullmatch(query)
+        if match is None:
+            return super().retrieve(query)
+        record = self.store.get(match.group(1))
+        return [] if record is None else [record.value]
+
+
 def create_adapter() -> FrameworkMemoryRag:
     if os.environ.get("FRAMEWORK_MEMORY_RAG_TEST_ONLY") != "1":
         raise RuntimeError("Framework memory RAG requires explicit test-only opt-in")

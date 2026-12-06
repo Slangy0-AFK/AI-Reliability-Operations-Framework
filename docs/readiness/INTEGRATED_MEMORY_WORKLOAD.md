@@ -170,8 +170,30 @@ of `[action_number, action_distance]` pairs. Action numbers are 1-based,
 ordered and unique; each target must be an earlier write action. With this
 option, the total action count is `--steps` writes plus the number of planned
 retrievals. The plan is bound to the run configuration and cannot be changed
-on resume. This still generates only exact-key queries and does not establish
-the requested multi-category qualification.
+on resume. By default it generates only exact-key queries.
+`--retrieval-categories` can instead supply one category per plan entry:
+`exact`, `paraphrased`, `multi-fact`, `updated-fact`, or `negative-control`.
+This mode requires authenticated checkpoints, event propagation and backend
+execution evidence. It checks the stored ground truth before making a request,
+compares the response with the matching audit decision, and persists the
+question, expected answer, release decision and strict outcome. Held responses
+are recorded as missing; released unsupported answers to negative controls are
+false retrievals. Resume verifies the audit and authenticated checkpoints.
+Audit-reconstructed results are marked and cannot be treated as delivered live
+responses or live latency samples.
+
+The reported distance for `updated-fact` is the anchor to a prior version, not
+the distance to the latest answer. A `negative-control` has no stored target;
+its distance is likewise an anchor, not evidence of long-range retrieval.
+The questions currently cover synthetic marker sentences only, not relationships,
+dates or general semantic understanding. Backend execution evidence alone does
+not prove live model inference. This mode does not establish the requested
+full multi-category qualification.
+The test-only pretrained RAG adapter also supports
+`FRAMEWORK_RAG_RETRIEVAL_MODE=hybrid`: explicit `retrieve memory <key>`
+commands read the latest key version, while other queries use the existing
+lexical index. Lexical retrieval is not semantic search, and the backend does
+not itself establish that generated answers are correct.
 
 To enable MathMesh auditing, also provide `--propagate-events`,
 `--checkpoint-key-file`, and `--mathmesh-service-pid`, with the local
@@ -183,9 +205,9 @@ service does not automatically monitor a separate PostgreSQL process.
 
 ## Qualification limits
 
-This is a prerequisite, not the full qualification runner. It tests exact-key
+This is a prerequisite, not the full qualification runner. It tests synthetic
 facts, deterministic version changes and step distances, not token distances,
-semantic/paraphrased or multi-fact retrieval, model long context, deletion,
+general semantic retrieval, model long context, deletion,
 all-repository actions or a 20x end-to-end comparison. MathMesh auditing is
 optional and Stability is not called by this workload. It does not instrument all actions inside
 remote services or prove exactly-once remote effects. Dedicated capacity,

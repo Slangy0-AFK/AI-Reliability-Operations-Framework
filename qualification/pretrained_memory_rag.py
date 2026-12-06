@@ -5,7 +5,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from qualification.framework_memory_rag import FrameworkMemoryRag, FrameworkMemorySearchRag
+from qualification.framework_memory_rag import FrameworkMemoryHybridRag, FrameworkMemoryRag, FrameworkMemorySearchRag
 
 
 class PretrainedMemoryRag:
@@ -86,8 +86,8 @@ def create_adapter() -> PretrainedMemoryRag:
     if decode_mode not in {"cached", "replay", "replay-equivalent"}:
         raise ValueError("decode_mode must be cached, replay, or replay-equivalent")
     retrieval_mode = os.environ.get("FRAMEWORK_RAG_RETRIEVAL_MODE", "exact-key")
-    if retrieval_mode not in {"exact-key", "lexical"}:
-        raise ValueError("FRAMEWORK_RAG_RETRIEVAL_MODE must be exact-key or lexical")
+    if retrieval_mode not in {"exact-key", "lexical", "hybrid"}:
+        raise ValueError("FRAMEWORK_RAG_RETRIEVAL_MODE must be exact-key, lexical, or hybrid")
     model_size = os.environ.get("FRAMEWORK_RAG_MODEL_SIZE", "360m")
     if model_size not in {"135m", "360m"}:
         raise ValueError("FRAMEWORK_RAG_MODEL_SIZE must be 135m or 360m")
@@ -110,8 +110,11 @@ def create_adapter() -> PretrainedMemoryRag:
         MODEL_ID, MODEL_REVISION, SMALL_MODEL_ID, SMALL_MODEL_REVISION, PretrainedZetaRunner,
     )
 
-    memory = (FrameworkMemoryRag(Path(memory_path)) if retrieval_mode == "exact-key"
-              else FrameworkMemorySearchRag(Path(memory_path)))
+    memory_classes = {
+        "exact-key": FrameworkMemoryRag, "lexical": FrameworkMemorySearchRag,
+        "hybrid": FrameworkMemoryHybridRag,
+    }
+    memory = memory_classes[retrieval_mode](Path(memory_path))
     runner = PretrainedZetaRunner(Path(model_path), max_tokens=max_tokens,
                                   max_request_bytes=max_request_bytes, max_attention_work=max_attention_work)
     model_id, revision = ((SMALL_MODEL_ID, SMALL_MODEL_REVISION) if model_size == "135m"
