@@ -6,15 +6,15 @@ from qualification.grounded_questions import build_question, grounded_300k_plan,
 class GroundedQuestionTests(unittest.TestCase):
     def test_qualification_plan_covers_all_distances_without_targeting_queries(self):
         plan, categories = grounded_300k_plan()
-        self.assertEqual(len(plan), 80)
+        self.assertEqual(len(plan), 90)
         actions = {action for action, _ in plan}
-        self.assertEqual(len(actions), 80)
+        self.assertEqual(len(actions), 90)
         self.assertTrue(all(1 <= action <= 300000 for action in actions))
         self.assertLess(min(actions), 60000)
         self.assertGreater(max(actions), 299000)
         distances = (2, 1000, 4000, 8000, 16000, 32000, 64000, 100000, 200000, 299000)
         expected_categories = {"exact", "paraphrased", "multi-fact", "relationship", "date",
-                               "distractor", "updated-fact", "negative-control"}
+                               "distractor", "updated-fact", "conflicting-fact", "negative-control"}
         for distance in distances:
             self.assertEqual({category for (_, d), category in zip(plan, categories) if d == distance},
                              expected_categories)
@@ -22,7 +22,7 @@ class GroundedQuestionTests(unittest.TestCase):
             target = action - distance
             self.assertGreater(target, 0)
             self.assertNotIn(target, actions)
-            if category in {"multi-fact", "distractor", "updated-fact"}:
+            if category in {"multi-fact", "distractor", "updated-fact", "conflicting-fact"}:
                 self.assertNotIn(target + 1, actions)
 
     def test_scoring_is_exact_and_handles_missing_and_false_retrieval(self):

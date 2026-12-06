@@ -199,7 +199,7 @@ class IntegratedMemoryWorkload:
                     raise ValueError(f"action distance {distance} does not identify a stored write at action {action}")
         if retrieval_categories is not None:
             allowed = {"exact", "paraphrased", "multi-fact", "relationship", "date",
-                       "distractor", "updated-fact", "negative-control"}
+                       "distractor", "updated-fact", "conflicting-fact", "negative-control"}
             if (retrieval_plan is None or not isinstance(retrieval_categories, tuple)
                     or len(retrieval_categories) != len(retrieval_plan)
                     or any(not isinstance(category, str) or category not in allowed
@@ -209,7 +209,8 @@ class IntegratedMemoryWorkload:
                 target_action = action - distance
                 target_step = target_action - bisect_left(actions, target_action)
                 current_step = action - index - 1
-                if category in {"multi-fact", "distractor", "updated-fact"} and target_step >= current_step:
+                if category in {"multi-fact", "distractor", "updated-fact", "conflicting-fact"} \
+                        and target_step >= current_step:
                     raise ValueError(f"{category} requires later stored history at action {action}")
                 if category in {"relationship", "date", "distractor"} and synthetic_dataset != "structured":
                     raise ValueError(f"{category} requires the structured synthetic dataset")
@@ -410,7 +411,7 @@ class IntegratedMemoryWorkload:
                 step = int(key.removeprefix("item-"))
                 if record is None or record.version != 1 or record.value != self._recorded_fact(step):
                     raise RuntimeError("memory fact does not match the stored ground truth")
-        if question.category == "updated-fact":
+        if question.category in {"updated-fact", "conflicting-fact"}:
             with sqlite3.connect(self.memory.path) as db:
                 row = db.execute(
                     "SELECT value, checksum FROM memories WHERE key='current' AND version=?", (target,)
@@ -444,7 +445,8 @@ class IntegratedMemoryWorkload:
             "action": action_number, "request_id": event["correlation_id"], "memory_step": memory_step,
             "target_step": target, "distance_steps": memory_step - target,
             **self._distance_evidence(action_number, target),
-            "distance_kind": ("anchor" if question.category in {"negative-control", "updated-fact"}
+            "distance_kind": ("anchor" if question.category in {
+                              "negative-control", "updated-fact", "conflicting-fact"}
                               else "target"),
             "category": question.category, "query": question.query, "expected": list(question.expected),
             "answer": decision["answer"], "released": decision["released"], "reason": decision["reason"],
@@ -468,6 +470,8 @@ class IntegratedMemoryWorkload:
                     question.category != "distractor" or int(key[5:]) == target
                 ):
                     relevant.add(hashlib.sha256(self._recorded_fact(int(key[5:])).encode()).hexdigest())
+            if question.category == "conflicting-fact":
+                relevant.add(hashlib.sha256(self._recorded_fact(target).encode()).hexdigest())
             retrieved = set(digests)
             matches = len(retrieved & relevant)
             evidence["retrieval_evidence"] = {
@@ -478,6 +482,12 @@ class IntegratedMemoryWorkload:
             }
         if recovered:
             evidence["recovered_from_audit"] = True
+        if question.category == "conflicting-fact":
+            evidence["outdated_answer"] = decision["released"] is True and decision["answer"] == self._recorded_fact(target)
+            expected_sources = [
+                hashlib.sha256(self._recorded_fact(step).encode()).hexdigest() for step in (target, memory_step)
+            ]
+            evidence["conflict_sources_verified"] = digests == expected_sources if digests is not None else None
         return evidence
 
     def _event(self, action_number: int, request_id: str, timestamp: str) -> dict[str, Any]:
@@ -974,10 +984,17 @@ class IntegratedMemoryWorkload:
             matched = sum(sample["matching_content_count"] for sample in retrieval_samples)
             retrieved = sum(sample["retrieved_content_count"] for sample in retrieval_samples)
             relevant = sum(sample["relevant_content_count"] for sample in retrieval_samples)
+            qualified_correct = sum(
+                item["outcome"] == "correct"
+                and (category != "conflicting-fact" or item["conflict_sources_verified"] is True)
+                for item in items
+            )
             summaries.append({
                 "category": category, "distance_actions": distance, "distance_kind": kind,
                 "response_source": source, "queries": len(items), **counts,
-                "exact_match_accuracy": counts["correct"] / len(items) if category != "negative-control" else None,
+                "outdated_answers": sum(item.get("outdated_answer") is True for item in items),
+                "qualified_correct": qualified_correct,
+                "exact_match_accuracy": qualified_correct / len(items) if category != "negative-control" else None,
                 "missing_rate": counts["missing"] / len(items),
                 "false_retrieval_rate": counts["false_retrieval"] / len(items)
                 if category == "negative-control" else None,

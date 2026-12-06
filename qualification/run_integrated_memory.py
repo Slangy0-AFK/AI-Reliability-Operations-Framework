@@ -59,10 +59,10 @@ def main() -> None:
     distances.add_argument("--retrieval-plan", type=Path,
                            help="JSON array of [retrieval action, action distance] pairs")
     distances.add_argument("--grounded-300k-plan", action="store_true",
-                           help="schedule eight synthetic question types at ten distances over 300,000 actions")
+                           help="schedule nine synthetic question types at ten distances over 300,000 actions")
     parser.add_argument("--retrieval-categories", nargs="+",
                         choices=("exact", "paraphrased", "multi-fact", "relationship", "date",
-                                 "distractor", "updated-fact", "negative-control"),
+                                 "distractor", "updated-fact", "conflicting-fact", "negative-control"),
                         help="one grounded question category per explicit retrieval-plan entry")
     parser.add_argument("--synthetic-dataset", choices=("markers", "structured"), default="markers",
                         help="synthetic fact dataset; structured includes relationships, dates and identifiers")
@@ -107,8 +107,8 @@ def main() -> None:
     plan = None
     categories = tuple(args.retrieval_categories) if args.retrieval_categories is not None else None
     if args.grounded_300k_plan:
-        if args.steps != 299920 or categories is not None or args.synthetic_dataset != "structured":
-            parser.error("--grounded-300k-plan requires --steps 299920, --synthetic-dataset structured "
+        if args.steps != 299910 or categories is not None or args.synthetic_dataset != "structured":
+            parser.error("--grounded-300k-plan requires --steps 299910, --synthetic-dataset structured "
                          "and no --retrieval-categories")
         plan, categories = grounded_300k_plan()
     if args.retrieval_plan is not None:

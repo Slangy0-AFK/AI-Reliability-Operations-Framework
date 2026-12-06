@@ -173,7 +173,7 @@ retrievals. The plan is bound to the run configuration and cannot be changed
 on resume. By default it generates only exact-key queries.
 `--retrieval-categories` can instead supply one category per plan entry:
 `exact`, `paraphrased`, `multi-fact`, `relationship`, `date`, `distractor`,
-`updated-fact`, or `negative-control`. The relationship, date and distractor
+`updated-fact`, `conflicting-fact`, or `negative-control`. The relationship, date and distractor
 questions require `--synthetic-dataset structured`, which stores deterministic
 asset-to-group assignments, dates and identifiers in each fact. The default
 `markers` dataset and existing runs retain their original format.
@@ -204,13 +204,23 @@ verification and integration-audit delivery, and is not full-workload latency.
 The reported distance for `updated-fact` is the anchor to a prior version, not
 the distance to the latest answer. It checks the current version after earlier
 versions were stored; it does not present conflicting versions to the model.
+`conflicting-fact` instead retrieves the earlier and current versions as ordered
+source chunks using the test-only hybrid adapter. A correct answer qualifies
+only when audit evidence confirms that both versions were retrieved in that
+order; outdated answers are counted separately. Its distance is also an anchor
+to the older version, not the distance to the expected current answer.
+`MemoryStore.get_version` performs an indexed, authorized and checksummed
+historical read; like `versions`, it includes expired history. The hybrid
+adapter refuses to supply an expired earlier version.
+The model context must fit both sources, the question and generated tokens;
+increase `FRAMEWORK_RAG_MAX_TOKENS` only within the model and resource limits.
 A `negative-control` has no stored target;
 its distance is likewise an anchor, not evidence of long-range retrieval.
 These synthetic questions do not establish general semantic understanding.
 Backend execution evidence alone does not prove live model inference. This mode
 does not establish the requested full multi-category qualification.
-`--grounded-300k-plan --steps 299920 --synthetic-dataset structured` selects
-80 distributed retrieval actions and 299,920 write actions. Each supported category is scheduled once at
+`--grounded-300k-plan --steps 299910 --synthetic-dataset structured` selects
+90 distributed retrieval actions and 299,910 write actions. Each supported category is scheduled once at
 action distances 2, 1,000, 4,000, 8,000, 16,000, 32,000, 64,000, 100,000,
 200,000 and 299,000. Distance 2 is a near-immediate control, not zero distance;
 update and negative-control distances are anchors as described above. The plan

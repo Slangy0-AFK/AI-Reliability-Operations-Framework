@@ -26,6 +26,10 @@ class MemorySecurityTests(unittest.TestCase):
         self.store.put("owner", "team-b", "review")
         self.assertTrue(self.store.conflicts("owner"))
         self.assertEqual([1, 2], [record.version for record in self.store.versions("owner")])
+        self.assertEqual("team-a", self.store.get_version("owner", 1).value)
+        self.assertIsNone(self.store.get_version("owner", 3))
+        with self.assertRaises(ValueError):
+            self.store.get_version("owner", True)
         self.assertEqual(0.5, self.store.consistency_measurement("owner").value)
         self.store.save_session("session-1", {"turn": 4})
         self.assertEqual({"turn": 4}, self.store.load_session("session-1"))
@@ -49,6 +53,7 @@ class MemorySecurityTests(unittest.TestCase):
         reads = [
             lambda **kw: protected.get("owner", **kw),
             lambda **kw: protected.versions("owner", **kw),
+            lambda **kw: protected.get_version("owner", 1, **kw),
             lambda **kw: protected.conflicts("owner", **kw),
             lambda **kw: protected.consistency_measurement("owner", **kw),
             lambda **kw: protected.resource_measurement("owner", **kw),
@@ -122,6 +127,8 @@ class MemorySecurityTests(unittest.TestCase):
             db.execute("UPDATE memories SET value='tampered' WHERE key='answer'")
         with self.assertRaises(IntegrityError):
             self.store.get("answer")
+        with self.assertRaises(IntegrityError):
+            self.store.get_version("answer", 1)
         self.store.checkpoint("broken", {"safe": True})
         with sqlite3.connect(self.path) as db:
             db.execute("UPDATE checkpoints SET payload='{}' WHERE name='broken'")

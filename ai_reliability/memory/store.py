@@ -255,6 +255,25 @@ class MemoryStore:
             ))
         return records
 
+    def get_version(
+        self, key: str, version: int, *, actor: Actor | None = None, approved: bool = False,
+    ) -> MemoryRecord | None:
+        """Read one historical version with the same authorization and integrity checks as versions()."""
+        self._check_read(actor, approved)
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            raise ValueError("version must be a positive integer")
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM memories WHERE key = ? AND version = ?", (key, version)).fetchone()
+        if row is None:
+            return None
+        if self._checksum(row["value"]) != row["checksum"]:
+            raise IntegrityError(f"Memory {key!r} version {version} failed checksum validation")
+        return MemoryRecord(
+            row["key"], row["value"], row["source"], row["kind"], row["version"],
+            datetime.fromisoformat(row["created_at"]),
+            datetime.fromisoformat(row["expires_at"]) if row["expires_at"] else None,
+        )
+
     def conflicts(self, key: str, *, actor: Actor | None = None, approved: bool = False) -> bool:
         values = {record.value for record in self.versions(key, actor=actor, approved=approved)}
         return len(values) > 1

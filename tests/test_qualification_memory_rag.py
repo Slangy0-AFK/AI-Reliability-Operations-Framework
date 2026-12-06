@@ -108,6 +108,17 @@ class FrameworkMemoryRagTests(unittest.TestCase):
             adapter = FrameworkMemoryHybridRag(path)
             self.assertEqual(adapter.retrieve("retrieve memory current"),
                              ["The amber vault contains silver marbles."])
+            question = build_question("conflicting-fact", 1, 2, lambda n: str(n))
+            self.assertEqual(adapter.retrieve(question.query),
+                             ["The amber vault contains cobalt marbles.",
+                              "The amber vault contains silver marbles."])
+            with self.assertRaises(ValueError):
+                adapter.retrieve(build_question("conflicting-fact", 2, 3, lambda n: str(n)).query)
+            with sqlite3.connect(path) as db:
+                db.execute("UPDATE memories SET expires_at=? WHERE key='current' AND version=1",
+                           ("2000-01-01T00:00:00+00:00",))
+            with self.assertRaises(ValueError):
+                adapter.retrieve(question.query)
             self.assertEqual(adapter.retrieve("retrieve memory missing"), [])
             results = adapter.retrieve("What connects the amber vault and copper relay?")
             self.assertIn("The amber vault contains silver marbles.", results)

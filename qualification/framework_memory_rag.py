@@ -2,11 +2,16 @@
 
 import os
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 from ai_reliability.memory import MemoryStore
 
 QUERY = re.compile(r"retrieve memory ([A-Za-z0-9._:-]+)\Z")
+COMPARE_QUERY = re.compile(
+    r"Compare memory current version ([1-9][0-9]{0,8}) with the latest version\. "
+    r"The first source is older and the second is newer\. Return only the complete latest statement\.\Z"
+)
 WORDS = re.compile(r"[A-Za-z0-9]+")
 STOP_WORDS = frozenset({
     "a", "an", "and", "are", "as", "at", "be", "by", "did", "do", "does",
@@ -71,6 +76,14 @@ class FrameworkMemoryHybridRag(FrameworkMemorySearchRag):
     def retrieve(self, query: str) -> list[str]:
         if not isinstance(query, str) or not query.strip() or len(query) > 1024:
             raise ValueError("query must be a non-empty string of at most 1024 characters")
+        comparison = COMPARE_QUERY.fullmatch(query)
+        if comparison is not None:
+            earlier = self.store.get_version("current", int(comparison.group(1)))
+            latest = self.store.get("current")
+            if (earlier is None or latest is None or earlier.version >= latest.version
+                    or (earlier.expires_at is not None and earlier.expires_at <= datetime.now(timezone.utc))):
+                raise ValueError("comparison requires an earlier and a current memory version")
+            return [earlier.value, latest.value]
         match = QUERY.fullmatch(query)
         if match is None:
             return super().retrieve(query)

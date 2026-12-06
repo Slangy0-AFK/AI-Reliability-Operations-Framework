@@ -58,6 +58,7 @@ class FakeGroundedService(FakeService):
     def __init__(self, path):
         super().__init__(path)
         self.digests = None
+        self.compare_latest = False
 
     def govern_query(self, agent_id, query, experiment_id, **kwargs):
         event = kwargs["event"]
@@ -67,6 +68,9 @@ class FakeGroundedService(FakeService):
             answer = "incorrect answer"
         elif query.startswith(("Which asset", "When was")) or "not asset" in query:
             answer = self.store.get("item-1").value
+        elif query.startswith("Compare memory current version"):
+            answer = (self.store.get("current").value if self.compare_latest
+                      else self.store.get_version("current", 1).value)
         elif query.startswith("Give"):
             answer = None
         elif query == "retrieve memory current":
@@ -284,6 +288,40 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "structured"):
             self.workload(**{**options, "synthetic_dataset": "markers"})
 
+    def test_conflicting_versions_record_outdated_model_answers(self):
+        self.service = FakeGroundedService(self.root / "memory.sqlite3")
+        options = {
+            "steps": 3, "retrieval_plan": ((4, 3),), "retrieval_categories": ("conflicting-fact",),
+            "synthetic_dataset": "structured",
+            "checkpoint_authentication_key": b"k" * 32, "propagate_events": True,
+            "require_backend_execution": True, "require_retrieval_evidence": True,
+        }
+        workload = self.workload(**options)
+        self.service.digests = [hashlib.sha256(workload._recorded_fact(n).encode()).hexdigest() for n in (1, 3)]
+        self.assertTrue(workload.run()["complete"])
+        group = self.workload(**options).retrieval_report()["groups"][0]
+        self.assertEqual((group["incorrect"], group["outdated_answers"], group["distance_kind"]), (1, 1, "anchor"))
+        self.assertEqual((group["content_precision"], group["content_recall"]), (1, 1))
+        self.assertTrue(self.workload(**options).retrieval_report()["retrievals"][0]["conflict_sources_verified"])
+
+    def test_conflict_answer_without_both_versions_is_not_qualified(self):
+        self.service = FakeGroundedService(self.root / "memory.sqlite3")
+        self.service.compare_latest = True
+        options = {
+            "steps": 3, "retrieval_plan": ((4, 3),), "retrieval_categories": ("conflicting-fact",),
+            "synthetic_dataset": "structured",
+            "checkpoint_authentication_key": b"k" * 32, "propagate_events": True,
+            "require_backend_execution": True, "require_retrieval_evidence": True,
+        }
+        workload = self.workload(**options)
+        self.service.digests = [hashlib.sha256(workload._recorded_fact(3).encode()).hexdigest()]
+        self.assertTrue(workload.run()["complete"])
+        report = self.workload(**options).retrieval_report()
+        self.assertFalse(report["retrievals"][0]["conflict_sources_verified"])
+        group = report["groups"][0]
+        self.assertEqual((group["correct"], group["qualified_correct"], group["exact_match_accuracy"]), (1, 0, 0))
+        self.assertEqual((group["content_precision"], group["content_recall"]), (1, 0.5))
+
     def test_grounded_saved_response_survives_interruption_before_journaling(self):
         self.service = FakeGroundedService(self.root / "memory.sqlite3")
         options = {
@@ -342,7 +380,7 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
     def test_grounded_300k_plan_is_accepted_by_workload(self):
         plan, categories = grounded_300k_plan()
         workload = self.workload(
-            steps=299920, retrieval_plan=plan, retrieval_categories=categories, synthetic_dataset="structured",
+            steps=299910, retrieval_plan=plan, retrieval_categories=categories, synthetic_dataset="structured",
             checkpoint_authentication_key=b"k" * 32, propagate_events=True, require_backend_execution=True,
         )
         self.assertEqual(workload._total_actions(), 300000)
