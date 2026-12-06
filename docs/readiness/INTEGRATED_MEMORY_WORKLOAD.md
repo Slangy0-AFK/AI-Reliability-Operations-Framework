@@ -272,7 +272,9 @@ With a MathMesh revision supporting full-snapshot verification and a Recall
 revision exposing `verify_full_audit`, `--verify-mathmesh-full-chain` checks the
 complete MathMesh ledger after a completed workload. When combined with
 `--measure-run`, the scan is included in segment wall time and its response is
-authenticated in the segment checkpoint. The scan is not run for a partial
+authenticated in the segment checkpoint. A chain with fewer rows than
+completed workload actions is rejected; a sufficient count alone does not
+prove that every workload receipt is present. The scan is not run for a partial
 segment, may take substantial time and cannot be cancelled by the cooperative
 guard during an in-flight HTTP call. It does not independently anchor the
 ledger or prove each local receipt remains present after a whole-snapshot

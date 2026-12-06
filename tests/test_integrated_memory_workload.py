@@ -493,6 +493,14 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         self.assertEqual((segment["status"], segment["error_type"]), ("exception", "RuntimeError"))
         self.assertNotIn("mathmesh_full_audit", segment)
 
+    def test_measurement_rejects_complete_but_incomplete_mathmesh_ledger(self):
+        workload = self.workload(checkpoint_authentication_key=b"k" * 32)
+        audit = Mock(return_value={"status": "PASS", "response": {"checked": 6}})
+        with ResourceSupervisor([os.getpid()], disk_limits={self.root: 0},
+                                max_tree_rss_bytes=1024**3) as supervisor:
+            with self.assertRaisesRegex(RuntimeError, "fewer rows"):
+                measured_workload(workload, supervisor, max_actions=None, full_audit=audit)
+
     def test_measurement_verifies_grounded_report_and_authenticates_its_digest(self):
         self.service = FakeGroundedService(self.root / "memory.sqlite3")
         workload = self.workload(

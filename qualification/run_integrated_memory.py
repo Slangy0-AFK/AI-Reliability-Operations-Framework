@@ -91,6 +91,21 @@ def read_checkpoint_key(path: Path) -> bytes:
         os.close(fd)
 
 
+def verify_full_audit(
+    result: dict, supervisor: ResourceSupervisor, full_audit: Callable[[], dict],
+) -> dict:
+    supervisor.check()
+    audit = full_audit()
+    response = audit.get("response") if isinstance(audit, dict) else None
+    if (not isinstance(audit, dict) or audit.get("status") != "PASS" or not isinstance(response, dict)
+            or type(response.get("checked")) is not int):
+        raise RuntimeError("MathMesh full audit result is invalid")
+    if response["checked"] < result["completed_step"]:
+        raise RuntimeError("MathMesh full audit has fewer rows than completed workload actions")
+    supervisor.check()
+    return audit
+
+
 def measured_workload(
     workload: IntegratedMemoryWorkload, supervisor: ResourceSupervisor, *, max_actions: int | None,
     full_audit: Callable[[], dict] | None = None, verify_grounded: bool = False,
@@ -125,10 +140,8 @@ def measured_workload(
             result["grounded_retrieval_report"] = report
             supervisor.check()
         if full_audit is not None and result["complete"]:
-            supervisor.check()
-            audit_result = full_audit()
+            audit_result = verify_full_audit(result, supervisor, full_audit)
             result["mathmesh_full_audit"] = audit_result
-            supervisor.check()
         returned = True
     finally:
         error = sys.exc_info()[1]
@@ -357,9 +370,7 @@ def main() -> None:
                                         verify_grounded=args.verify_grounded_results)
                       if args.measure_run else workload.run(max_actions=args.max_actions, supervisor=supervisor))
             if not args.measure_run and full_audit is not None and result["complete"]:
-                supervisor.check()
-                result["mathmesh_full_audit"] = full_audit()
-                supervisor.check()
+                result["mathmesh_full_audit"] = verify_full_audit(result, supervisor, full_audit)
         if advice is not None:
             result["stability_preflight"] = advice
         print(json.dumps(result, indent=2))
