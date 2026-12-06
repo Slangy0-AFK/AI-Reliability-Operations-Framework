@@ -59,10 +59,13 @@ def main() -> None:
     distances.add_argument("--retrieval-plan", type=Path,
                            help="JSON array of [retrieval action, action distance] pairs")
     distances.add_argument("--grounded-300k-plan", action="store_true",
-                           help="schedule five synthetic question types at ten distances over 300,000 actions")
+                           help="schedule eight synthetic question types at ten distances over 300,000 actions")
     parser.add_argument("--retrieval-categories", nargs="+",
-                        choices=("exact", "paraphrased", "multi-fact", "updated-fact", "negative-control"),
+                        choices=("exact", "paraphrased", "multi-fact", "relationship", "date",
+                                 "distractor", "updated-fact", "negative-control"),
                         help="one grounded question category per explicit retrieval-plan entry")
+    parser.add_argument("--synthetic-dataset", choices=("markers", "structured"), default="markers",
+                        help="synthetic fact dataset; structured includes relationships, dates and identifiers")
     parser.add_argument("--record-action-distances", action="store_true",
                         help="also record retrieval distance in journal actions")
     parser.add_argument("--max-actions", type=int)
@@ -104,8 +107,9 @@ def main() -> None:
     plan = None
     categories = tuple(args.retrieval_categories) if args.retrieval_categories is not None else None
     if args.grounded_300k_plan:
-        if args.steps != 299950 or categories is not None:
-            parser.error("--grounded-300k-plan requires --steps 299950 and no --retrieval-categories")
+        if args.steps != 299920 or categories is not None or args.synthetic_dataset != "structured":
+            parser.error("--grounded-300k-plan requires --steps 299920, --synthetic-dataset structured "
+                         "and no --retrieval-categories")
         plan, categories = grounded_300k_plan()
     if args.retrieval_plan is not None:
         with args.retrieval_plan.open("rb") as file:
@@ -153,6 +157,7 @@ def main() -> None:
         record_action_distances=args.record_action_distances,
         require_backend_execution=args.require_backend_execution,
         require_retrieval_evidence=args.require_retrieval_evidence,
+        synthetic_dataset=args.synthetic_dataset,
     )
     roots = [os.getpid(), args.service_pid]
     if args.mathmesh_service_pid is not None:

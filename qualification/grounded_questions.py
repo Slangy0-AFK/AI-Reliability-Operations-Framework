@@ -8,7 +8,8 @@ def grounded_300k_plan() -> tuple[tuple[tuple[int, int], ...], tuple[str, ...]]:
     """Schedule each question type across the 300,000-action synthetic workload."""
     total = 300_000
     distances = (2, 1_000, 4_000, 8_000, 16_000, 32_000, 64_000, 100_000, 200_000, 299_000)
-    categories = ("exact", "paraphrased", "multi-fact", "updated-fact", "negative-control")
+    categories = ("exact", "paraphrased", "multi-fact", "relationship", "date",
+                  "distractor", "updated-fact", "negative-control")
     actions: set[int] = set()
     required_writes: set[int] = set()
     scheduled: list[tuple[int, int, str]] = []
@@ -20,7 +21,7 @@ def grounded_300k_plan() -> tuple[tuple[tuple[int, int], ...], tuple[str, ...]]:
             for action in range(desired, total + 1):
                 target = action - distance
                 needed = {target}
-                if category in {"multi-fact", "updated-fact"}:
+                if category in {"multi-fact", "distractor", "updated-fact"}:
                     needed.add(target + 1)
                 if (action not in actions and action not in required_writes
                         and not needed & actions and action not in needed):
@@ -71,6 +72,24 @@ def build_question(
         if target_step >= current_step:
             raise ValueError("updated-fact questions require a later version")
         return GroundedQuestion(category, "retrieve memory current", (fact(current_step),), ("current",))
+    if category == "relationship":
+        return GroundedQuestion(
+            category, f"Which asset belongs to group group-{target_step}? Give the complete recorded statement.",
+            (fact(target_step),), (key,),
+        )
+    if category == "date":
+        return GroundedQuestion(
+            category, f"When was asset asset-{target_step} assigned? Give the complete recorded statement.",
+            (fact(target_step),), (key,),
+        )
+    if category == "distractor":
+        if target_step >= current_step:
+            raise ValueError("distractor questions require two stored facts")
+        return GroundedQuestion(
+            category, f"Give the complete recorded statement for asset asset-{target_step}, "
+            f"not asset asset-{target_step + 1}.",
+            (fact(target_step),), (key, f"item-{target_step + 1}"),
+        )
     if category == "negative-control":
         return GroundedQuestion(
             category, f"retrieve memory absent-{target_step}", (), (f"absent-{target_step}",),

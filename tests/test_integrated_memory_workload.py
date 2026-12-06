@@ -65,6 +65,8 @@ class FakeGroundedService(FakeService):
             answer = self.store.get("item-1").value
         elif query.startswith("What is"):
             answer = "incorrect answer"
+        elif query.startswith(("Which asset", "When was")) or "not asset" in query:
+            answer = self.store.get("item-1").value
         elif query.startswith("Give"):
             answer = None
         elif query == "retrieve memory current":
@@ -260,6 +262,28 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "lacks required synthetic retrieval evidence"):
             self.workload(**options).run()
 
+    def test_structured_questions_use_persisted_relationships_dates_and_distractors(self):
+        self.service = FakeGroundedService(self.root / "memory.sqlite3")
+        options = {
+            "steps": 3, "retrieval_plan": ((4, 3), (5, 4), (6, 5)),
+            "retrieval_categories": ("relationship", "date", "distractor"),
+            "synthetic_dataset": "structured",
+            "checkpoint_authentication_key": b"k" * 32, "propagate_events": True,
+            "require_backend_execution": True, "require_retrieval_evidence": True,
+        }
+        workload = self.workload(**options)
+        self.service.digests = [hashlib.sha256(workload._recorded_fact(n).encode()).hexdigest() for n in (1, 2)]
+        self.assertTrue(workload.run()["complete"])
+        self.assertIn("group group-1 on 2021-02-02", workload.memory.get("item-1").value)
+        report = self.workload(**options).retrieval_report()
+        groups = {item["category"]: item for item in report["groups"]}
+        self.assertEqual(set(groups), {"relationship", "date", "distractor"})
+        self.assertTrue(all(group["correct"] == 1 for group in groups.values()))
+        self.assertEqual(groups["distractor"]["content_precision"], 0.5)
+        self.assertEqual(groups["distractor"]["content_recall"], 1)
+        with self.assertRaisesRegex(ValueError, "structured"):
+            self.workload(**{**options, "synthetic_dataset": "markers"})
+
     def test_grounded_saved_response_survives_interruption_before_journaling(self):
         self.service = FakeGroundedService(self.root / "memory.sqlite3")
         options = {
@@ -318,7 +342,7 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
     def test_grounded_300k_plan_is_accepted_by_workload(self):
         plan, categories = grounded_300k_plan()
         workload = self.workload(
-            steps=299950, retrieval_plan=plan, retrieval_categories=categories,
+            steps=299920, retrieval_plan=plan, retrieval_categories=categories, synthetic_dataset="structured",
             checkpoint_authentication_key=b"k" * 32, propagate_events=True, require_backend_execution=True,
         )
         self.assertEqual(workload._total_actions(), 300000)
@@ -327,7 +351,7 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
             _, target = workload._retrieval_target(action, current)
             self.assertEqual(operation, "retrieve")
             self.assertEqual(workload._action(action - distance), ("write", target))
-            self.assertEqual(build_question(category, target, current, workload._fact).category, category)
+            self.assertEqual(build_question(category, target, current, workload._recorded_fact).category, category)
 
     def test_authenticated_workload_resumes_and_rejects_rewritten_checkpoint(self):
         key = b"k" * 32

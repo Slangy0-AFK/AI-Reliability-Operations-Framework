@@ -12,6 +12,7 @@ from qualification.framework_memory_rag import (
     FrameworkMemoryHybridRag, FrameworkMemoryRag, FrameworkMemorySearchRag, create_adapter,
 )
 from qualification.pretrained_memory_rag import PretrainedMemoryRag, create_adapter as create_pretrained_adapter
+from qualification.grounded_questions import build_question
 from qualification.supervised_small_model_probe import main as supervised_model_probe
 
 
@@ -116,6 +117,24 @@ class FrameworkMemoryRagTests(unittest.TestCase):
             self.assertEqual(adapter.retrieve("retrieve memory current"), [])
             with self.assertRaises(ValueError):
                 adapter.retrieve("retrieve memory " + "x" * 1025)
+
+    def test_hybrid_search_retrieves_structured_questions_from_real_memory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "memory.sqlite3"
+            store = MemoryStore(path, retention_days=None)
+            facts = {
+                step: (f"Synthetic marker {step}: asset asset-{step} is assigned to group group-{step} "
+                       f"on 2021-02-02, with identifier record-{step}.")
+                for step in (1, 2)
+            }
+            for step, fact in facts.items():
+                store.put(f"item-{step}", fact, "test")
+            adapter = FrameworkMemoryHybridRag(path)
+            for category in ("relationship", "date", "distractor"):
+                with self.subTest(category=category):
+                    question = build_question(category, 1, 2, facts.__getitem__)
+                    self.assertIn(facts[1], adapter.retrieve(question.query))
+            self.assertIn(facts[2], adapter.retrieve(build_question("distractor", 1, 2, facts.__getitem__).query))
 
     def test_question_generation_receives_the_question_and_real_sources(self):
         class Tokenizer:

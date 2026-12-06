@@ -172,7 +172,11 @@ option, the total action count is `--steps` writes plus the number of planned
 retrievals. The plan is bound to the run configuration and cannot be changed
 on resume. By default it generates only exact-key queries.
 `--retrieval-categories` can instead supply one category per plan entry:
-`exact`, `paraphrased`, `multi-fact`, `updated-fact`, or `negative-control`.
+`exact`, `paraphrased`, `multi-fact`, `relationship`, `date`, `distractor`,
+`updated-fact`, or `negative-control`. The relationship, date and distractor
+questions require `--synthetic-dataset structured`, which stores deterministic
+asset-to-group assignments, dates and identifiers in each fact. The default
+`markers` dataset and existing runs retain their original format.
 This mode requires authenticated checkpoints, event propagation and backend
 execution evidence. It checks the stored ground truth before making a request,
 compares the response with the matching audit decision, and persists the
@@ -198,19 +202,20 @@ low-entropy text by guessing. The latency excludes gate wait, checkpoint,
 verification and integration-audit delivery, and is not full-workload latency.
 
 The reported distance for `updated-fact` is the anchor to a prior version, not
-the distance to the latest answer. A `negative-control` has no stored target;
+the distance to the latest answer. It checks the current version after earlier
+versions were stored; it does not present conflicting versions to the model.
+A `negative-control` has no stored target;
 its distance is likewise an anchor, not evidence of long-range retrieval.
-The questions currently cover synthetic marker sentences only, not relationships,
-dates or general semantic understanding. Backend execution evidence alone does
-not prove live model inference. This mode does not establish the requested
-full multi-category qualification.
-`--grounded-300k-plan --steps 299950` selects 50 distributed retrieval
-actions and 299,950 write actions. Each supported category is scheduled once at
+These synthetic questions do not establish general semantic understanding.
+Backend execution evidence alone does not prove live model inference. This mode
+does not establish the requested full multi-category qualification.
+`--grounded-300k-plan --steps 299920 --synthetic-dataset structured` selects
+80 distributed retrieval actions and 299,920 write actions. Each supported category is scheduled once at
 action distances 2, 1,000, 4,000, 8,000, 16,000, 32,000, 64,000, 100,000,
 200,000 and 299,000. Distance 2 is a near-immediate control, not zero distance;
 update and negative-control distances are anchors as described above. The plan
-is not evidence that any action ran and does not provide the relationship, date,
-distractor or model-control checks required by the complete qualification.
+is not evidence that any action ran and does not provide the model-control
+checks required by the complete qualification.
 The test-only pretrained RAG adapter also supports
 `FRAMEWORK_RAG_RETRIEVAL_MODE=hybrid`: explicit `retrieve memory <key>`
 commands read the latest key version, while other queries use the existing

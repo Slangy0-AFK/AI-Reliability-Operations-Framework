@@ -145,12 +145,15 @@ class IntegratedMemoryWorkload:
         record_action_distances: bool = False,
         require_backend_execution: bool = False,
         require_retrieval_evidence: bool = False,
+        synthetic_dataset: str = "markers",
     ) -> None:
         for name, value in (("steps", steps), ("retrieval_interval", retrieval_interval)):
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be a positive integer")
         if isinstance(distance_steps, bool) or not isinstance(distance_steps, int) or distance_steps < 0:
             raise ValueError("distance_steps must be a non-negative integer")
+        if not isinstance(synthetic_dataset, str) or synthetic_dataset not in {"markers", "structured"}:
+            raise ValueError("synthetic_dataset must be markers or structured")
         if retrieval_distances is not None and (
             not isinstance(retrieval_distances, tuple) or not retrieval_distances
             or any(type(distance) is not int or distance < 0 for distance in retrieval_distances)
@@ -195,7 +198,8 @@ class IntegratedMemoryWorkload:
                 if target < 1 or target in action_set:
                     raise ValueError(f"action distance {distance} does not identify a stored write at action {action}")
         if retrieval_categories is not None:
-            allowed = {"exact", "paraphrased", "multi-fact", "updated-fact", "negative-control"}
+            allowed = {"exact", "paraphrased", "multi-fact", "relationship", "date",
+                       "distractor", "updated-fact", "negative-control"}
             if (retrieval_plan is None or not isinstance(retrieval_categories, tuple)
                     or len(retrieval_categories) != len(retrieval_plan)
                     or any(not isinstance(category, str) or category not in allowed
@@ -205,8 +209,10 @@ class IntegratedMemoryWorkload:
                 target_action = action - distance
                 target_step = target_action - bisect_left(actions, target_action)
                 current_step = action - index - 1
-                if category in {"multi-fact", "updated-fact"} and target_step >= current_step:
+                if category in {"multi-fact", "distractor", "updated-fact"} and target_step >= current_step:
                     raise ValueError(f"{category} requires later stored history at action {action}")
+                if category in {"relationship", "date", "distractor"} and synthetic_dataset != "structured":
+                    raise ValueError(f"{category} requires the structured synthetic dataset")
             if not propagate_events or not require_backend_execution or checkpoint_authentication_key is None:
                 raise ValueError("grounded retrieval requires events, backend verification and authenticated checkpoints")
         if not isinstance(record_action_distances, bool) or (
@@ -251,6 +257,7 @@ class IntegratedMemoryWorkload:
         self.record_action_distances = record_action_distances
         self.require_backend_execution = require_backend_execution
         self.require_retrieval_evidence = require_retrieval_evidence
+        self.synthetic_dataset = synthetic_dataset
         self.agent_id = agent_id
         self.retriever = retriever
         self.audit = audit
@@ -282,6 +289,8 @@ class IntegratedMemoryWorkload:
             config["require_backend_execution"] = True
         if require_retrieval_evidence:
             config["require_retrieval_evidence"] = True
+        if synthetic_dataset != "markers":
+            config["synthetic_dataset"] = synthetic_dataset
         self.journal = QualificationJournal(
             self.directory / "journal.sqlite3", run_id, config, min_free_bytes=min_free_bytes,
             authentication_key=checkpoint_authentication_key,
@@ -295,6 +304,13 @@ class IntegratedMemoryWorkload:
     @staticmethod
     def _fact(step: int) -> str:
         return f"Synthetic marker {step} contains blue marbles."
+
+    def _recorded_fact(self, step: int) -> str:
+        if self.synthetic_dataset == "markers":
+            return self._fact(step)
+        date = f"{2020 + step % 7:04d}-{1 + step % 12:02d}-{1 + step % 28:02d}"
+        return (f"Synthetic marker {step}: asset asset-{step} is assigned to group group-{step} "
+                f"on {date}, with identifier record-{step}.")
 
     @staticmethod
     def _key(step: int) -> str:
@@ -376,7 +392,7 @@ class IntegratedMemoryWorkload:
         if index >= len(self._planned_actions) or self._planned_actions[index] != action_number:
             raise RuntimeError("retrieval action is absent from the configured plan")
         _, target = self._retrieval_target(action_number, memory_step)
-        question = build_question(self.retrieval_categories[index], target, memory_step, self._fact)
+        question = build_question(self.retrieval_categories[index], target, memory_step, self._recorded_fact)
         for key in question.required_keys:
             record = self.memory.get(key)
             if key.startswith("absent-"):
@@ -387,19 +403,19 @@ class IntegratedMemoryWorkload:
                     row = db.execute(
                         "SELECT value, checksum FROM memories WHERE key='current' AND version=?", (memory_step,)
                     ).fetchone()
-                value = self._fact(memory_step)
+                value = self._recorded_fact(memory_step)
                 if row != (value, hashlib.sha256(value.encode()).hexdigest()):
                     raise RuntimeError("current memory does not match the stored ground truth")
             else:
                 step = int(key.removeprefix("item-"))
-                if record is None or record.version != 1 or record.value != self._fact(step):
+                if record is None or record.version != 1 or record.value != self._recorded_fact(step):
                     raise RuntimeError("memory fact does not match the stored ground truth")
         if question.category == "updated-fact":
             with sqlite3.connect(self.memory.path) as db:
                 row = db.execute(
                     "SELECT value, checksum FROM memories WHERE key='current' AND version=?", (target,)
                 ).fetchone()
-            old_value = self._fact(target)
+            old_value = self._recorded_fact(target)
             if row != (old_value, hashlib.sha256(old_value.encode()).hexdigest()):
                 raise RuntimeError("prior current version does not match the stored ground truth")
         return question
@@ -447,9 +463,11 @@ class IntegratedMemoryWorkload:
             relevant = set()
             for key in question.required_keys:
                 if key == "current":
-                    relevant.add(hashlib.sha256(self._fact(memory_step).encode()).hexdigest())
-                elif key.startswith("item-"):
-                    relevant.add(hashlib.sha256(self._fact(int(key[5:])).encode()).hexdigest())
+                    relevant.add(hashlib.sha256(self._recorded_fact(memory_step).encode()).hexdigest())
+                elif key.startswith("item-") and (
+                    question.category != "distractor" or int(key[5:]) == target
+                ):
+                    relevant.add(hashlib.sha256(self._recorded_fact(int(key[5:])).encode()).hexdigest())
             retrieved = set(digests)
             matches = len(retrieved & relevant)
             evidence["retrieval_evidence"] = {
@@ -616,7 +634,7 @@ class IntegratedMemoryWorkload:
                 if (not isinstance(number, int) or number < 1 or number in versions
                         or (key != "current" and (self._key(number) != key or version != 1))
                         or (number > last_step and not (next_is_write and number == pending))
-                        or value != self._fact(number)
+                        or value != self._recorded_fact(number)
                         or source != "qualification-synthetic" or kind != "fact"
                         or hashlib.sha256(value.encode()).hexdigest() != checksum):
                     raise RuntimeError("qualification memory is incomplete or corrupted")
@@ -659,7 +677,7 @@ class IntegratedMemoryWorkload:
                 "request_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{self.run_id}:{action_number}")),
                 "memory_step": memory_step, "target_step": target,
                 "distance_steps": memory_step - target, "key": key,
-                "answer_sha256": hashlib.sha256(self._fact(target).encode()).hexdigest(), "released": True,
+                "answer_sha256": hashlib.sha256(self._recorded_fact(target).encode()).hexdigest(), "released": True,
                 "loop_wait_seconds": wait,
                 **self._distance_evidence(action_number, target),
                 **self._execution_evidence(),
@@ -675,10 +693,10 @@ class IntegratedMemoryWorkload:
                 expected["event"] = event
             if saved != expected:
                 raise RuntimeError(f"retrieval checkpoint {action_number} is missing or corrupt")
-            self._verify_release(expected["request_id"], self._fact(target), event if self.propagate_events else None)
+            self._verify_release(expected["request_id"], self._recorded_fact(target), event if self.propagate_events else None)
 
     def _write(self, memory_step: int) -> dict[str, Any]:
-        key, value = self._key(memory_step), self._fact(memory_step)
+        key, value = self._key(memory_step), self._recorded_fact(memory_step)
         records = self.memory.put_many(
             [(key, value, "qualification-synthetic"), ("current", value, "qualification-synthetic")],
             idempotency_key=f"{self.run_id}:memory:{memory_step}",
@@ -734,12 +752,12 @@ class IntegratedMemoryWorkload:
             return evidence
         if (result.get("status") != "PASS" or metadata.get("released") is not True
                 or ("request_id" in metadata and metadata["request_id"] != request_id)
-                or result.get("answer") != self._fact(target)
+                or result.get("answer") != self._recorded_fact(target)
                 or (event is not None and result.get("event") != event)
                 or (self.require_backend_execution
                     and metadata.get("execution") != self._execution_evidence()["execution"])):
             raise RuntimeError(f"governed retrieval failed correctness or correlation at action {action_number}")
-        self._verify_release(request_id, self._fact(target), event)
+        self._verify_release(request_id, self._recorded_fact(target), event)
         evidence = {
             "action": action_number, "request_id": request_id, "memory_step": memory_step,
             "target_step": target, "distance_steps": memory_step - target,
@@ -780,12 +798,12 @@ class IntegratedMemoryWorkload:
                 action_number, memory_step, intent["loop_wait_seconds"], event, decision,
                 latency=None, recovered=True
             ), event
-        self._verify_release(request_id, self._fact(target), event)
+        self._verify_release(request_id, self._recorded_fact(target), event)
 
         evidence = {
             "action": action_number, "request_id": request_id, "memory_step": memory_step,
             "target_step": target, "distance_steps": memory_step - target, "key": key,
-            "answer_sha256": hashlib.sha256(self._fact(target).encode()).hexdigest(),
+            "answer_sha256": hashlib.sha256(self._recorded_fact(target).encode()).hexdigest(),
             "released": True, "loop_wait_seconds": intent["loop_wait_seconds"],
             "recovered_from_audit": True,
             **self._distance_evidence(action_number, target),
@@ -806,7 +824,7 @@ class IntegratedMemoryWorkload:
             ) != evidence:
                 raise RuntimeError("grounded retrieval audit changed during recovery")
         else:
-            self._verify_release(evidence["request_id"], self._fact(evidence["target_step"]), event)
+            self._verify_release(evidence["request_id"], self._recorded_fact(evidence["target_step"]), event)
         name = self._checkpoint_name(evidence["action"], "result")
         saved = self.memory.restore(name)
         original = {key: value for key, value in evidence.items() if key != "recovered_from_audit"}
