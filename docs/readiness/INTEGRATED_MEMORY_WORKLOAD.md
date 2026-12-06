@@ -133,8 +133,12 @@ checkpoint.
 For exact-key distance coverage, `--retrieval-distances 0 1000 4000` cycles
 through the supplied distances in memory writes; zero retrieves the current
 value. The selected distance must be smaller than the number of writes
-already completed, otherwise the run stops before sending the request rather
-than substituting a shorter distance. Distances are part of the immutable run
+already completed at its first scheduled query; schedules with insufficient
+history or distances that would never be exercised are rejected before the
+run starts. With `--record-action-distances`, the checkpoint also records
+`distance_actions`, the difference
+between the retrieval journal action and the target write action, including
+intervening retrieval actions. Distances are part of the immutable run
 configuration and are not model-token distances. This option does not add
 semantic questions or make this workload a complete qualification.
 

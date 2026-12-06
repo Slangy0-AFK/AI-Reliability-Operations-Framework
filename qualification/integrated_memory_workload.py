@@ -96,6 +96,7 @@ class IntegratedMemoryWorkload:
         integration_audit: Callable[[Mapping[str, Any], str], dict[str, Any]] | None = None,
         integration_audit_identity: str | None = None,
         retrieval_distances: tuple[int, ...] | None = None,
+        record_action_distances: bool = False,
     ) -> None:
         for name, value in (("steps", steps), ("retrieval_interval", retrieval_interval)):
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -107,6 +108,19 @@ class IntegratedMemoryWorkload:
             or any(type(distance) is not int or distance < 0 for distance in retrieval_distances)
         ):
             raise ValueError("retrieval_distances must be a non-empty tuple of non-negative integers")
+        if retrieval_distances is not None:
+            if len(retrieval_distances) > steps // retrieval_interval:
+                raise ValueError("retrieval schedule contains distances that would never be exercised")
+            for index, distance in enumerate(retrieval_distances, start=1):
+                if distance >= index * retrieval_interval:
+                    raise ValueError(
+                        f"retrieval distance {distance} exceeds available history "
+                        f"at step {index * retrieval_interval}"
+                    )
+        if not isinstance(record_action_distances, bool) or (
+            record_action_distances and retrieval_distances is None
+        ):
+            raise ValueError("action-distance evidence requires scheduled retrieval distances")
         if not agent_id or not service_identity:
             raise ValueError("agent_id and service_identity are required")
         if not isinstance(propagate_events, bool):
@@ -129,6 +143,7 @@ class IntegratedMemoryWorkload:
         self.interval = retrieval_interval
         self.distance = distance_steps
         self.retrieval_distances = retrieval_distances
+        self.record_action_distances = record_action_distances
         self.agent_id = agent_id
         self.retriever = retriever
         self.audit = audit
@@ -147,6 +162,8 @@ class IntegratedMemoryWorkload:
             config["integration_audit_identity"] = integration_audit_identity
         if retrieval_distances is not None:
             config["retrieval_distances"] = list(retrieval_distances)
+        if record_action_distances:
+            config["action_distance_evidence"] = 1
         self.journal = QualificationJournal(
             self.directory / "journal.sqlite3", run_id, config, min_free_bytes=min_free_bytes,
             authentication_key=checkpoint_authentication_key,
@@ -185,6 +202,12 @@ class IntegratedMemoryWorkload:
 
     def _checkpoint_name(self, action_number: int, kind: str) -> str:
         return f"qualification:{self.run_id}:{kind}:{action_number}"
+
+    def _distance_evidence(self, action_number: int, target_step: int) -> dict[str, int]:
+        if not self.record_action_distances:
+            return {}
+        write_action = target_step + (target_step - 1) // self.interval
+        return {"distance_actions": action_number - write_action}
 
     def _event(self, action_number: int, request_id: str, timestamp: str) -> dict[str, Any]:
         return {
@@ -334,6 +357,7 @@ class IntegratedMemoryWorkload:
                 "distance_steps": memory_step - target, "key": key,
                 "answer_sha256": hashlib.sha256(self._fact(target).encode()).hexdigest(), "released": True,
                 "loop_wait_seconds": wait,
+                **self._distance_evidence(action_number, target),
             }
             recovered = isinstance(saved, dict) and saved.get("recovered_from_audit") is True
             if self.propagate_events or recovered:
@@ -399,6 +423,7 @@ class IntegratedMemoryWorkload:
             "target_step": target, "distance_steps": memory_step - target,
             "key": key, "answer_sha256": hashlib.sha256(result["answer"].encode()).hexdigest(),
             "released": True, "loop_wait_seconds": loop_wait_seconds,
+            **self._distance_evidence(action_number, target),
         }
         if event is not None:
             evidence["event"] = event
@@ -444,6 +469,7 @@ class IntegratedMemoryWorkload:
             "answer_sha256": hashlib.sha256(self._fact(target).encode()).hexdigest(),
             "released": True, "loop_wait_seconds": intent["loop_wait_seconds"],
             "recovered_from_audit": True,
+            **self._distance_evidence(action_number, target),
         }
         if event is not None:
             evidence["event"] = event

@@ -78,7 +78,7 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
             self.workload(steps=6)
 
     def test_scheduled_distances_use_actual_positions_across_resume(self):
-        options = {"retrieval_distances": (0, 3)}
+        options = {"retrieval_distances": (0, 3), "record_action_distances": True}
         self.workload(**options).run(max_actions=3)
         self.assertTrue(self.workload(**options).run()["complete"])
         first = self.service.store.restore("qualification:run-1:result:3")
@@ -86,14 +86,16 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         self.assertEqual((first["key"], first["distance_steps"]), ("current", 0))
         self.assertEqual((second["key"], second["distance_steps"], second["target_step"]),
                          ("item-1", 3, 1))
+        self.assertEqual((first["distance_actions"], second["distance_actions"]), (1, 5))
         with self.assertRaisesRegex(ValueError, "configuration"):
             self.workload(retrieval_distances=(0, 2))
 
     def test_scheduled_distance_never_clamps_to_shorter_history(self):
-        workload = self.workload(retrieval_distances=(2,))
         with self.assertRaisesRegex(ValueError, "exceeds available history"):
-            workload.run()
-        self.assertEqual(workload.journal.verify()["completed_step"], 2)
+            self.workload(retrieval_distances=(2,))
+        with self.assertRaisesRegex(ValueError, "never be exercised"):
+            self.workload(retrieval_distances=(0, 0, 0))
+        self.assertFalse((self.root / "journal.sqlite3").exists())
         self.assertFalse(self.service.rows)
 
     def test_authenticated_workload_resumes_and_rejects_rewritten_checkpoint(self):
@@ -216,6 +218,16 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         self.assertEqual(payload["action"], "reconcile_retrieve")
         self.assertTrue(self.workload(propagate_events=True).run()["complete"])
         self.assertEqual(len(self.service.rows), 2)
+
+    def test_action_distance_survives_retrieval_reconciliation(self):
+        options = {"retrieval_distances": (0, 3), "record_action_distances": True}
+        self.service.interrupt_after_write = True
+        with self.assertRaises(KeyboardInterrupt):
+            self.workload(**options).run(max_actions=3)
+        self.service.interrupt_after_write = False
+        recovered = self.workload(**options).reconcile_pending_retrieval()
+        self.assertEqual(recovered["distance_actions"], 1)
+        self.assertTrue(self.workload(**options).run()["complete"])
 
     def test_reconciliation_requires_original_outbox_event_before_journaling(self):
         def audit(event, details):
