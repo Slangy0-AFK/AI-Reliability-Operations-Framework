@@ -5,6 +5,9 @@ qualification yet**: [the full-run blockers](BLOCKED_CAPABILITIES.md) remain.
 Use dedicated capacity, synthetic data and new evidence directories. Never
 reuse production credentials or overwrite prior results.
 
+For the later pretrained combined pilot, its locked setup, resource guard and
+reproduction command, see [memory integration status](MEMORY_INTEGRATION_STATUS.md).
+
 ## Repositories and isolated dependencies
 
 Check out the revisions in [`ecosystem-versions.json`](../../qualification/ecosystem-versions.json).

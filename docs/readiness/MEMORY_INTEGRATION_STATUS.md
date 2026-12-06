@@ -14,6 +14,14 @@ failed batch cannot leave earlier records committed. Callers should use
 bounded batches and must not assume atomicity with the separate qualification
 journal or any remote service.
 
+An optional `idempotency_key` makes a batch replayable after the memory
+transaction commits but the separate journal transaction is interrupted.
+The store rechecks authorization, verifies the original input and persisted
+records, and returns their original versions instead of writing duplicates.
+Reusing a key for different input or replaying missing/corrupt records fails
+closed. Batch receipts and checksums are not authenticated, and this guarantee
+does not extend to remote RAG, MathMesh or other external side effects.
+
 `qualification/framework_memory_rag.py` is an explicitly enabled **test-only**
 backend for the actual RAG service. It retrieves the latest checksummed
 framework memory by exact key using `retrieve memory <key>` and returns the
@@ -21,6 +29,39 @@ stored value extractively. It disables governor caching so updates and deletes
 are not served from an old cache. Missing or corrupt records result in a hold.
 This is neither semantic retrieval nor model generation. The governor's
 citation check can also hold short or otherwise unsuitable stored values.
+
+An additional opt-in test backend connects that same exact-key store to the
+pinned pretrained model through Recall's Zeta runner. It uses the tokenizer's
+chat template and bounded greedy generation, then the actual RAG citation
+gate. The model path is not a substitute for semantic retrieval or production
+authorization. A first non-chat request was held by the citation gate; with a
+chat template a single synthetic fact was returned exactly. Both outcomes are
+preserved in [failed-attempt evidence](../../qualification/evidence/pretrained-memory-rag-attempt.json)
+and [successful-attempt evidence](../../qualification/evidence/pretrained-memory-rag-chat-attempt.json).
+The independent 6- and 7-token pretrained reference-logit pilot is recorded
+[separately](../../qualification/evidence/pretrained-zeta-pilot.json).
+
+On the same shared host, two alternating samples per mode for one live
+synthetic fact gave a median 51.221 s with repeated-prefix decoding and
+2.366 s with cached decoding: **21.65x for this request only**. All four
+answers matched exactly. Both modes validated processed logits and greedy
+tokens against the independent reference; the baseline repeats validation
+for every prefix, whereas cached decoding validates once at the end. Service
+startup and model loading are excluded. This small, non-isolated experiment
+does not establish 20x for other tasks or the ecosystem. See the
+[paired samples](../../qualification/evidence/pretrained-rag-paired-decoding.json).
+
+One subsequent combined probe exercised Framework memory, Recall, the actual
+RAG service, the pinned model through Zeta, the real Stability advisory and an
+authenticated MathMesh audit write. The answer matched the synthetic fact,
+both audit stores contained the explicitly propagated correlation ID, and
+unauthorized admin/audit requests were rejected. Stability advice was recorded
+but not enforced. The first combined attempt failed with MathMesh
+`RemoteDisconnected`; its exact cause was not determined. A retry that
+limited the model process separately and capped the Node heap passed.
+[Combined evidence](../../qualification/evidence/combined-pretrained-live.json)
+records process CPU and peak RSS. The full raw output remains in session
+evidence; framework host samples do not include subprocesses.
 
 The Recall RAG adapter now optionally returns a released answer when
 `include_answer=True`; by default it continues to omit answer content. Held
@@ -60,6 +101,63 @@ working tree and **41 tests plus 11 subtests** in a clean staged snapshot,
 both with the actual Stability Toolkit configured. Recall's adapter-contract
 tests passed **6 tests**. The clean snapshot also passed the live probe.
 
+For the pretrained combined probe, create a separate Python 3.12 environment
+with `sh qualification/setup_pretrained.sh /path/to/new/venv`. This installs
+the CPU Torch wheel and
+[`requirements-pretrained-service-lock.txt`](../../qualification/requirements-pretrained-service-lock.txt).
+A clean Python 3.12 environment was installed with this script; `pip check`
+reported no broken requirements. The combined live probe also passed in
+that clean environment with the 4 GiB preflight guard enabled: one exact
+answer, one correlated audit row in each service, and unauthorized admin
+requests rejected (RAG 403; MathMesh 401). The cached request took 2.775 s
+and model-service lifetime peak RSS was 2,559,717,376 bytes; this single
+sample is not a benchmark.
+
+Final tests on the staged snapshots passed: framework **47 tests plus 11
+subtests**, and selected Recall tests **83 passed** with the real Zeta,
+Stability and MathMesh checkouts configured. The framework working-tree suite
+also passed **61 tests plus 11 subtests**. The staged snapshots passed the
+same bounded live probe independently of unrelated working-tree changes.
+
+Prepare the pinned public
+model snapshot and isolated MathMesh Node dependencies as described in
+Recall's `LOCAL_MODEL_PILOT.md` and the [run guide](FULL_QUALIFICATION_RUN_GUIDE.md).
+The following downloads only public pinned files into an isolated cache,
+without using a stored Hugging Face token; the runner verifies their hashes:
+
+```sh
+HF_HUB_DISABLE_IMPLICIT_TOKEN=1 HF_HOME=/path/to/new/model-cache \
+  /path/to/venv/bin/python -c 'from huggingface_hub import snapshot_download; print(snapshot_download(
+    "HuggingFaceTB/SmolLM2-360M-Instruct",
+    revision="a10cc1512eabd3dde888204e902eca88bddb4951",
+    allow_patterns=["config.json", "model.safetensors", "tokenizer.json",
+                    "tokenizer_config.json", "special_tokens_map.json",
+                    "vocab.json", "merges.txt"], max_workers=1, token=False))'
+```
+
+The printed snapshot path is the `--model-directory` below. The downloaded
+weights and tokenizer occupied about 694 MiB in the observed cache.
+Then run from the framework root:
+
+```sh
+PYTHONPATH=. /path/to/venv/bin/python qualification/combined_pretrained_probe.py \
+  --rag-repository /path/to/deterministic-rag \
+  --recall-repository /path/to/Recall \
+  --zeta-repository /path/to/zeta-scaling-toolkit \
+  --model-directory /path/to/pinned/model/snapshot \
+  --mathmesh-repository /path/to/mathmesh \
+  --node-modules /path/to/isolated/node_modules \
+  --stability-repository /path/to/System-Stability-Toolkit
+```
+
+This requires Linux `prlimit`, Docker, Node, at least 4 GiB available memory
+and 2 GiB free disk at preflight, plus additional headroom on a shared host.
+The model service's virtual address space is capped at 3,276,800,000 bytes;
+the temporary PostgreSQL container is capped at 256 MiB and the Node heap at
+256 MiB. Preflight sampling does not continuously enforce host-wide limits.
+The actual pilot's model service peaked at 2,561,028,096 bytes RSS. All data
+and credentials used by these probes are synthetic and temporary.
+
 ## Bounded memory-write comparison
 
 Run `python -m qualification.benchmark_memory_batch --records 1000 --rounds 3`
@@ -84,8 +182,8 @@ speedup, nor comparable failure semantics.
 
 ## Still blocked
 
-The pinned pretrained model/tokenizer path and reference-logit pilot are not
-implemented. The inspected model's supported context is 8,192 positions, and
+The pinned pretrained model/tokenizer now has a bounded reference-logit pilot;
+it has not been qualified for long context. The model's supported context is 8,192 positions, and
 the current Zeta attention materializes quadratic attention scores. Exact-key
 lookup cannot establish paraphrase, multi-fact, token-distance or model-context
 retrieval accuracy. Shared service authentication, native event propagation,

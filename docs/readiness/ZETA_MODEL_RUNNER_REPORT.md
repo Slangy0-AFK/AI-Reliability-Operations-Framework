@@ -1,5 +1,11 @@
 # Zeta model runner
 
+**Later update:** A separate pinned pretrained runner and a 6/7-token
+independent-reference pilot are now available. See
+[memory integration status](MEMORY_INTEGRATION_STATUS.md) for results and
+remaining long-context limits. The report below describes the earlier
+synthetic-only `NativeZetaRunner`.
+
 Recall commit `3d805a00c5329452ee7e7cb561f51a403718864c` adds an opt-in
 `NativeZetaRunner` for strictly validated local shell configuration and weights.
 It uses UTF-8 bytes as tokens, Zeta grouped-query attention and streaming

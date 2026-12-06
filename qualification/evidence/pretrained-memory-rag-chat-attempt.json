@@ -1,0 +1,15 @@
+{
+  "date_utc": "2026-12-06",
+  "status": "PASS",
+  "correlation_id": "5bd959a5-7e68-4fdb-9e12-060c4e7b9481",
+  "framework_event_id": "2ee67faa-8ce1-4fa5-93b2-5f3665a85c44",
+  "released": true,
+  "reason": "rag",
+  "answer": "The synthetic vault contains blue marbles.",
+  "expected": "The synthetic vault contains blue marbles.",
+  "exact_match": true,
+  "elapsed_seconds": 53.90872034600034,
+  "correlated_audit_rows": 1,
+  "unauthorized_admin_status": 403,
+  "scope": "one synthetic exact-key fact; repeated full-prefix model validation; not long-context qualification"
+}

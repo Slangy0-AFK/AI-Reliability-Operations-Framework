@@ -1,5 +1,11 @@
 # Integration status
 
+**Later update:** A single test-only synthetic fact has now passed through
+framework memory, Recall, real RAG, the pretrained Zeta runner, Stability
+advisory and an authenticated MathMesh audit write. See
+[memory integration status](MEMORY_INTEGRATION_STATUS.md) for evidence and
+remaining limits. The table below describes the earlier readiness snapshot.
+
 | Path | Evidence | Limit |
 |---|---|---|
 | Framework to Stability | Real CLI adapter registered when configured; framework test and sampled-resource advisory passed | Advisory only, not host enforcement. |

@@ -82,29 +82,83 @@ class MemoryStore:
 
     def put_many(
         self, entries: Sequence[tuple[str, str, str]], *, kind: str = "fact",
-        actor: Actor | None = None, approved: bool = False,
+        actor: Actor | None = None, approved: bool = False, idempotency_key: str | None = None,
     ) -> list[MemoryRecord]:
         """Atomically append ordered (key, value, source) writes in one transaction.
 
         Each write is authorized separately. Unlike repeated ``put`` calls, a
-        database failure rolls back the entire batch.
+        database failure rolls back the entire batch. An idempotency key enables
+        safe replay of this database operation, not external side effects.
         """
+        if idempotency_key is not None and (
+            not isinstance(idempotency_key, str) or not idempotency_key or len(idempotency_key) > 256
+        ):
+            raise ValueError("idempotency_key must be a non-empty string of at most 256 characters")
         prepared = []
         for key, value, source in entries:
             if self._authorize:
                 self._authorize("memory.write", actor, approved)
-            if not key or not source or kind not in {"fact", "inference"}:
-                raise ValueError("key/source are required and kind must be 'fact' or 'inference'")
+            if (not all(isinstance(item, str) for item in (key, value, source))
+                    or not key or not source or kind not in {"fact", "inference"}):
+                raise ValueError("key/value/source must be strings, key/source are required, and kind must be 'fact' or 'inference'")
             now = datetime.now(timezone.utc)
             expires = now + timedelta(days=self.retention_days) if self.retention_days is not None else None
             prepared.append((key, value, source, now, expires, self._checksum(value)))
 
         if not prepared:
+            if idempotency_key is not None:
+                raise ValueError("an idempotent batch must not be empty")
             return []
         results = []
         versions: dict[str, int] = {}
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            if idempotency_key is not None:
+                payload = {
+                    "entries": [(key, value, source) for key, value, source, _, _, _ in prepared],
+                    "kind": kind,
+                    "retention_days": self.retention_days,
+                    "actor": None if actor is None else [actor.actor_id, sorted(actor.roles)],
+                }
+                digest = self._checksum(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+                db.execute(
+                    """CREATE TABLE IF NOT EXISTS memory_batches (
+                        batch_key TEXT PRIMARY KEY, input_checksum TEXT NOT NULL,
+                        records TEXT NOT NULL, records_checksum TEXT NOT NULL)"""
+                )
+                existing = db.execute(
+                    "SELECT input_checksum, records, records_checksum FROM memory_batches WHERE batch_key = ?",
+                    (idempotency_key,),
+                ).fetchone()
+                if existing is not None:
+                    if existing["input_checksum"] != digest:
+                        raise IntegrityError("idempotency key was already used for a different batch")
+                    if self._checksum(digest + existing["records"]) != existing["records_checksum"]:
+                        raise IntegrityError("idempotent batch references failed checksum validation")
+                    try:
+                        references = json.loads(existing["records"])
+                    except json.JSONDecodeError as error:
+                        raise IntegrityError("idempotent batch references are invalid") from error
+                    if not isinstance(references, list) or len(references) != len(prepared):
+                        raise IntegrityError("idempotent batch references are invalid")
+                    for reference, (key, value, source, _, _, _) in zip(references, prepared):
+                        if (not isinstance(reference, list) or len(reference) != 4 or reference[0] != key
+                                or type(reference[1]) is not int or reference[1] < 1):
+                            raise IntegrityError("idempotent batch reference does not match input")
+                        row = db.execute(
+                            "SELECT * FROM memories WHERE key = ? AND version = ?", reference[:2]
+                        ).fetchone()
+                        if (row is None or row["value"] != value or row["source"] != source
+                                or row["kind"] != kind or row["created_at"] != reference[2]
+                                or row["expires_at"] != reference[3]
+                                or self._checksum(row["value"]) != row["checksum"]):
+                            raise IntegrityError("idempotent batch record is missing or corrupted")
+                        results.append(MemoryRecord(
+                            row["key"], row["value"], row["source"], row["kind"], row["version"],
+                            datetime.fromisoformat(row["created_at"]),
+                            datetime.fromisoformat(row["expires_at"]) if row["expires_at"] else None,
+                        ))
+                    return results
             for key, value, source, now, expires, checksum in prepared:
                 if key not in versions:
                     row = db.execute("SELECT MAX(version) AS version FROM memories WHERE key = ?", (key,)).fetchone()
@@ -117,6 +171,16 @@ class MemoryStore:
                      expires.isoformat() if expires else None, checksum),
                 )
                 results.append(MemoryRecord(key, value, source, kind, version, now, expires))
+            if idempotency_key is not None:
+                references = json.dumps([
+                    [record.key, record.version, record.created_at.isoformat(),
+                     record.expires_at.isoformat() if record.expires_at else None]
+                    for record in results
+                ], separators=(",", ":"))
+                db.execute(
+                    "INSERT INTO memory_batches VALUES (?, ?, ?, ?)",
+                    (idempotency_key, digest, references, self._checksum(digest + references)),
+                )
         return results
 
     def get(self, key: str) -> MemoryRecord | None:

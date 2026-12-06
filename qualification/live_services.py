@@ -174,7 +174,8 @@ def rag(repository, python, recall_repository):
                 _stop(process)
 
 
-def mathmesh(repository, node_modules, recall_repository):
+@contextmanager
+def isolated_mathmesh(repository, node_modules):
     with tempfile.TemporaryDirectory(prefix="mathmesh-readiness-") as directory:
         root = Path(directory)
         source = root / "source"
@@ -215,6 +216,7 @@ def mathmesh(repository, node_modules, recall_repository):
             log_path = root / "server.log"
             env = {
                 "PATH": os.environ.get("PATH", ""), "HOME": str(root), "HOST": "127.0.0.1",
+                "NODE_OPTIONS": "--max-old-space-size=256",
                 "API_PORT": str(port), "DATABASE_URL": f"postgresql://postgres:{password}@127.0.0.1:{db_port}/postgres",
                 "INITIAL_ADMIN_EMAIL": "synthetic@example.invalid", "INITIAL_ADMIN_PASSWORD": admin_password,
                 "AUTH_SECRET": auth_secret, "HARNESS_SIGNING_SECRET": signing_secret,
@@ -225,54 +227,68 @@ def mathmesh(repository, node_modules, recall_repository):
                 base = f"http://127.0.0.1:{port}"
                 health = _ready(process, base + "/api/health", log_path,
                                 (password, admin_password, auth_secret, signing_secret))
-                _request(base + "/api/functions/recordAudit",
-                         data={"event_type": "PIPELINE_COMPLETE"}, expected=401)
                 login = _request(base + "/api/auth/login", data={
                     "email": "synthetic@example.invalid", "password": admin_password,
                 })
-                headers = {"Authorization": f"Bearer {login['access_token']}"}
-                correlation = str(uuid.uuid4())
-                recall_health = None
-                if recall_repository:
-                    sys.path.insert(0, str(recall_repository))
-                    from adapters.mathmesh_adapter import MathMeshAdapter
 
-                    adapter = MathMeshAdapter(repository)
-                    recall_health = adapter.health(base)
-                    with _environment({
-                        "RECALL_MATHMESH_BASE_URL": base,
-                        "RECALL_MATHMESH_ADMIN_TOKEN": login["access_token"],
-                        "RECALL_ALLOW_REMOTE_AUDIT_WRITES": "1",
-                    }):
-                        written = adapter.record_observation("readiness_probe", correlation, "synthetic")
-                    written = written["response"]
-                else:
-                    written = _request(base + "/api/functions/recordAudit", headers=headers, data={
-                        "event_type": "PIPELINE_COMPLETE", "agent_id": "synthetic-readiness-agent",
-                        "session_nonce": correlation, "action": "readiness_probe",
-                    })
-                checked = _request(base + "/api/functions/verifyAuditChain", headers=headers, data={})
-                if not written.get("ok") or written.get("seq") != 1 or not checked.get("ok") or checked.get("checked") != 1:
-                    raise RuntimeError("MathMesh audit write or chain verification failed")
-                count = subprocess.check_output([
-                    "docker", "exec", container, "psql", "-U", "postgres", "-d", "postgres",
-                    "-t", "-A", "-v", "ON_ERROR_STOP=1", "-c",
-                    "SELECT count(*) FROM app_records WHERE entity = 'AuditLog' "
-                    f"AND data->>'session_nonce' = '{correlation}'",
-                ], text=True).strip()
-                if count != "1":
-                    raise RuntimeError("MathMesh correlated audit row was not persisted")
-                return {"service": "mathmesh", "repository_commit": _revision(repository), "status": "PASS",
-                        "health": health, "unauthorized_audit_status": 401, "audit_sequence": written["seq"],
-                        "audit_row_hash": written["rowHash"], "chain_checked": checked["checked"],
-                        "recall_adapter_health": recall_health,
-                        "correlation_id": correlation, "correlated_audit_rows": int(count),
-                        "database": "temporary PostgreSQL container"}
+                def diagnostic():
+                    text = log_path.read_text(errors="replace")[-4000:]
+                    for secret in (password, admin_password, auth_secret, signing_secret, login["access_token"]):
+                        text = text.replace(secret, "[REDACTED]")
+                    return text
+
+                yield {"base": base, "health": health, "token": login["access_token"],
+                       "container": container, "process": process, "diagnostic": diagnostic}
         finally:
             if process is not None:
                 _stop(process)
             if container is not None:
                 subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
+
+
+def mathmesh(repository, node_modules, recall_repository):
+    with isolated_mathmesh(repository, node_modules) as service:
+        base, token, container = service["base"], service["token"], service["container"]
+        _request(base + "/api/functions/recordAudit",
+                 data={"event_type": "PIPELINE_COMPLETE"}, expected=401)
+        headers = {"Authorization": f"Bearer {token}"}
+        correlation = str(uuid.uuid4())
+        recall_health = None
+        if recall_repository:
+            sys.path.insert(0, str(recall_repository))
+            from adapters.mathmesh_adapter import MathMeshAdapter
+
+            adapter = MathMeshAdapter(repository)
+            recall_health = adapter.health(base)
+            with _environment({
+                "RECALL_MATHMESH_BASE_URL": base,
+                "RECALL_MATHMESH_ADMIN_TOKEN": token,
+                "RECALL_ALLOW_REMOTE_AUDIT_WRITES": "1",
+            }):
+                written = adapter.record_observation("readiness_probe", correlation, "synthetic")
+            written = written["response"]
+        else:
+            written = _request(base + "/api/functions/recordAudit", headers=headers, data={
+                "event_type": "PIPELINE_COMPLETE", "agent_id": "synthetic-readiness-agent",
+                "session_nonce": correlation, "action": "readiness_probe",
+            })
+        checked = _request(base + "/api/functions/verifyAuditChain", headers=headers, data={})
+        if not written.get("ok") or written.get("seq") != 1 or not checked.get("ok") or checked.get("checked") != 1:
+            raise RuntimeError("MathMesh audit write or chain verification failed")
+        count = subprocess.check_output([
+            "docker", "exec", container, "psql", "-U", "postgres", "-d", "postgres",
+            "-t", "-A", "-v", "ON_ERROR_STOP=1", "-c",
+            "SELECT count(*) FROM app_records WHERE entity = 'AuditLog' "
+            f"AND data->>'session_nonce' = '{correlation}'",
+        ], text=True).strip()
+        if count != "1":
+            raise RuntimeError("MathMesh correlated audit row was not persisted")
+        return {"service": "mathmesh", "repository_commit": _revision(repository), "status": "PASS",
+                "health": service["health"], "unauthorized_audit_status": 401, "audit_sequence": written["seq"],
+                "audit_row_hash": written["rowHash"], "chain_checked": checked["checked"],
+                "recall_adapter_health": recall_health,
+                "correlation_id": correlation, "correlated_audit_rows": int(count),
+                "database": "temporary PostgreSQL container"}
 
 
 def main():

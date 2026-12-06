@@ -1,0 +1,29 @@
+{
+  "date_utc": "2026-12-06",
+  "status": "PASS",
+  "correlation_id": "22702dcf-ca96-4082-abe8-ad404a697110",
+  "framework_event_id": "714547e2-041e-43ed-9b8f-30b85a754ac8",
+  "rag": {
+    "released": true,
+    "reason": "rag",
+    "answer": "The synthetic vault contains blue marbles.",
+    "exact_match": true,
+    "elapsed_seconds": 2.735654281001189,
+    "correlated_audit_rows": 1,
+    "service_process_cpu_seconds": 2.1399999999999997,
+    "service_rss_bytes_after": 1887674368,
+    "service_lifetime_peak_rss_bytes": 2561028096,
+    "decode_mode": "cached",
+    "unauthorized_admin_status": 403
+  },
+  "mathmesh": {"correlated_rows": 1, "chain_checked": 1, "unauthorized_status": 401},
+  "stability_advice": {"buffer_window": 8, "parallel_tasks": 2, "task_size": 8, "applied": false},
+  "framework_metrics": {
+    "advisory_successes": 1,
+    "host_available_memory_before_bytes": 4494479360,
+    "host_available_memory_before_model_bytes": 4444803072,
+    "host_disk_free_before_model_bytes": 14500839424
+  },
+  "prior_failure": "The first combined attempt ended in a MathMesh RemoteDisconnected error. Its precise cause was not established; the retry limited the model process separately and capped Node heap.",
+  "limitations": "One synthetic exact-key fact; explicit ID propagation; host samples exclude subprocesses; no 300K, semantic retrieval or production authorization qualification."
+}

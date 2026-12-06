@@ -3,7 +3,7 @@
 | Blocker | Concrete remaining requirement |
 |---|---|
 | Complete 15x and 300K qualification | Build a coordinated, bounded, safe end-to-end runner that exercises all actual components, verifies output and produces full evidence; validate resumption and capacity on the intended host. |
-| Pretrained Zeta model | Implement and verify the pinned model/tokenizer and compatible weights through Zeta, including cache/positions and reference logits; perform a short real-model pilot before long-context tests. |
+| Pretrained Zeta model | The pinned model and tokenizer passed a short Zeta/reference-logit pilot; its 128-token pilot limit, 8,192-token native context and quadratic attention do not establish long-context retrieval or performance. |
 | Full live ecosystem | Run real services concurrently, define a versioned cross-repository event schema/correlation propagation and verify end-to-end transfers, health, failures and recovery. Synthetic RAG is not an LLM. |
 | Energy | Provide an executable, versioned energy-project API and validation inputs; actual facility telemetry is additionally necessary for actual measurements. |
 | Resource/recovery | Continuous bounded monitoring and process-tree/container accounting, isolation, automatic safe-stop, service recovery, idempotency and authenticated checkpoints remain unimplemented. |

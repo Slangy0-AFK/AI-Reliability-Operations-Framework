@@ -1,0 +1,16 @@
+{
+  "date_utc": "2026-12-06",
+  "status": "FAIL",
+  "correlation_id": "51930b40-4230-460c-b9de-fe45fd4d46ae",
+  "framework_event_id": "8118eca1-d049-4089-b018-3b84e6d435f9",
+  "released": false,
+  "reason": "citation_check",
+  "answer": null,
+  "expected": "The synthetic vault contains blue marbles.",
+  "exact_match": false,
+  "elapsed_seconds": 21.848372287999155,
+  "correlated_audit_rows": 1,
+  "unauthorized_admin_status": 403,
+  "diagnosis": "The original non-chat prompt produced a truncated paraphrase in a separate diagnostic: 'The blue marbles are in the synthetic'.",
+  "scope": "one synthetic exact-key fact; not long-context qualification"
+}

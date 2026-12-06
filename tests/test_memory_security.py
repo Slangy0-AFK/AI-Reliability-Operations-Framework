@@ -97,6 +97,54 @@ class MemorySecurityTests(unittest.TestCase):
             versions = [record.version for record in batch]
             self.assertEqual(list(range(versions[0], versions[0] + 10)), versions)
 
+    def test_idempotent_batch_replays_without_duplicate_versions_and_detects_conflicts(self):
+        entries = [("a", "one", "test"), ("a", "two", "test")]
+        first = self.store.put_many(entries, idempotency_key="run-1:batch-1")
+        self.assertEqual(first, self.store.put_many(entries, idempotency_key="run-1:batch-1"))
+        self.assertEqual([1, 2], [record.version for record in self.store.versions("a")])
+        with self.assertRaises(IntegrityError):
+            self.store.put_many([("a", "different", "test")], idempotency_key="run-1:batch-1")
+        with self.assertRaises(IntegrityError):
+            MemoryStore(self.path, retention_days=90).put_many(entries, idempotency_key="run-1:batch-1")
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE memories SET value='corrupted' WHERE key='a' AND version=2")
+        with self.assertRaises(IntegrityError):
+            self.store.put_many(entries, idempotency_key="run-1:batch-1")
+
+    def test_idempotent_batch_rechecks_policy_and_detects_missing_record(self):
+        self.store.put_many([("a", "one", "test")], idempotency_key="batch")
+        protected = MemoryStore(
+            self.path, authorize=lambda *_: (_ for _ in ()).throw(PermissionDenied("denied"))
+        )
+        with self.assertRaises(PermissionDenied):
+            protected.put_many([("a", "one", "test")], idempotency_key="batch")
+        self.store.delete("a")
+        with self.assertRaises(IntegrityError):
+            self.store.put_many([("a", "one", "test")], idempotency_key="batch")
+
+    def test_concurrent_idempotent_retries_share_the_same_versions(self):
+        def replay(_):
+            return self.store.put_many([("a", "one", "test"), ("a", "two", "test")],
+                                       idempotency_key="concurrent")
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(replay, range(2)))
+        self.assertEqual(results[0], results[1])
+        self.assertEqual([1, 2], [record.version for record in self.store.versions("a")])
+
+    def test_idempotent_batch_rejects_tampered_references_and_invalid_keys(self):
+        entries = [("a", "one", "test")]
+        self.store.put_many(entries, idempotency_key="batch")
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE memory_batches SET records='[]' WHERE batch_key='batch'")
+        with self.assertRaises(IntegrityError):
+            self.store.put_many(entries, idempotency_key="batch")
+        for key in ("", "x" * 257):
+            with self.assertRaises(ValueError):
+                self.store.put_many(entries, idempotency_key=key)
+        with self.assertRaises(ValueError):
+            self.store.put_many([], idempotency_key="empty")
+
     def test_policy_denies_by_default_and_requires_approval(self):
         actor = Actor("operator")
         policy = PolicyEngine(frozenset({"read"}), frozenset({"write"}))

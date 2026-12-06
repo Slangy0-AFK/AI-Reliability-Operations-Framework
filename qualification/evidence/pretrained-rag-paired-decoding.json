@@ -1,0 +1,20 @@
+{
+  "date_utc": "2026-12-06",
+  "workload": "One synthetic exact-key memory retrieval, real RAG service, Recall adapter and pinned pretrained Zeta runner",
+  "input": "The synthetic vault contains blue marbles.",
+  "correctness": "Each run returned the exact stored fact, passed RAG citation gating, wrote one correlated RAG audit row, and compared processed logits and greedy selections to the independent Llama reference.",
+  "measurement_boundary": "Recall governed request, including retrieval, model decoding, reference checks, citation check and audit; excludes service startup and model loading.",
+  "baseline": "replay and validate the full prefix for every generated token",
+  "optimized": "prefill once, retain Zeta KV cache, validate all processed logits and selections against the full reference once",
+  "order": ["replay", "cached", "cached", "replay"],
+  "samples": [
+    {"mode": "replay", "seconds": 50.241677562000405, "correlation_id": "702a5a46-7676-44ba-9f06-94bafafd3371", "exact_match": true},
+    {"mode": "cached", "seconds": 2.551018580001255, "correlation_id": "78f3d552-ce2e-443c-9832-d4777c96c2f5", "exact_match": true},
+    {"mode": "cached", "seconds": 2.1803911839997454, "correlation_id": "ab823802-005f-4609-9078-21fff71b4f8f", "exact_match": true},
+    {"mode": "replay", "seconds": 52.19969601699995, "correlation_id": "b7e9d303-253a-470c-9b42-ee90fe67dede", "exact_match": true}
+  ],
+  "baseline_median_seconds": 51.22068678950018,
+  "cached_median_seconds": 2.3657048820005,
+  "median_latency_ratio": 21.651342557228297,
+  "limitations": "Two samples per mode on one shared host and one short synthetic fact; no 300K, paraphrase or token-distance qualification; validation is performed per prefix in the baseline and once at the end in the cached path; not an ecosystem-wide speedup."
+}

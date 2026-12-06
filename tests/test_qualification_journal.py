@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from ai_reliability.events import EventBus
+from ai_reliability.memory import MemoryStore
 from ai_reliability.observability import Metrics
 from ai_reliability.qualification_journal import QualificationJournal
 
@@ -78,6 +79,36 @@ class QualificationJournalTests(unittest.TestCase):
         self.assertEqual(resumed.verify()["completed_step"], 1)
         resumed.run_step(2, "framework", "math", "resume", {}, lambda: 2)
         self.assertEqual(resumed.verify()["completed_step"], 2)
+
+    def test_replay_after_memory_commit_and_journal_interruption_is_idempotent(self):
+        memory_path = Path(self.directory.name) / "memory.sqlite3"
+        QualificationJournal(self.path, "run-1", {})
+        code = (
+            "import os,sys; from ai_reliability.qualification_journal import QualificationJournal; "
+            "from ai_reliability.memory import MemoryStore; "
+            "j=QualificationJournal(sys.argv[1], 'run-1', {}); "
+            "m=MemoryStore(sys.argv[2]); "
+            "def_op=lambda: (m.put_many([('a','one','test'),('a','two','test')], "
+            "idempotency_key='run-1:1'), os._exit(23)); "
+            "j.run_step(1, 'framework', 'memory', 'batch', {}, def_op)"
+        )
+        process = subprocess.run(
+            [sys.executable, "-c", code, str(self.path), str(memory_path)],
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, check=False,
+        )
+        self.assertEqual(process.returncode, 23)
+        journal = QualificationJournal(self.path, "run-1", {})
+        self.assertEqual(journal.verify()["completed_step"], 0)
+        store = MemoryStore(memory_path)
+        records = journal.run_step(
+            1, "framework", "memory", "batch", {},
+            lambda: [record.version for record in store.put_many(
+                [("a", "one", "test"), ("a", "two", "test")], idempotency_key="run-1:1"
+            )],
+        )
+        self.assertEqual(records, [1, 2])
+        self.assertEqual([1, 2], [record.version for record in store.versions("a")])
+        self.assertEqual(journal.verify()["completed_step"], 1)
 
 
 if __name__ == "__main__":

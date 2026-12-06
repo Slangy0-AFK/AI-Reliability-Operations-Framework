@@ -1,5 +1,10 @@
 # Ecosystem readiness report
 
+**Later update:** The pinned pretrained-model pilot and a bounded combined
+live path have since been added; the complete qualification remains unready.
+See [memory integration status](MEMORY_INTEGRATION_STATUS.md). The measurements
+below remain the original readiness snapshot.
+
 **Decision: NOT READY for the complete qualification.** This work enables
 bounded tests and isolated live probes, not a fully connected or fully traced
 ecosystem. No full 300,000-step or 15x qualification was started in this task.
