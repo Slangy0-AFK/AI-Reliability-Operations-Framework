@@ -60,6 +60,7 @@ class FakeGroundedService(FakeService):
         super().__init__(path)
         self.digests = None
         self.compare_latest = False
+        self.model_evidence = None
 
     def govern_query(self, agent_id, query, experiment_id, **kwargs):
         event = kwargs["event"]
@@ -85,13 +86,16 @@ class FakeGroundedService(FakeService):
         }
         if self.digests is not None:
             decision["synthetic_retrieval_sha256"] = self.digests
+        if self.model_evidence is not None:
+            decision["synthetic_model_execution"] = self.model_evidence
         self.rows[experiment_id] = (agent_id, decision, event)
         if self.interrupt_after_write:
             raise KeyboardInterrupt()
         return {
             "status": "PASS", "event": event, "answer": answer,
             "response_metadata": {key: value for key, value in decision.items()
-                                  if key not in {"answer", "synthetic_retrieval_sha256"}},
+                                  if key not in {"answer", "synthetic_retrieval_sha256",
+                                                 "synthetic_model_execution"}},
         }
 
     def read_decision(self, request_id, agent_id, event):
@@ -265,6 +269,35 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
             "require_backend_execution": True, "require_retrieval_evidence": True,
         }
         with self.assertRaisesRegex(RuntimeError, "lacks required synthetic retrieval evidence"):
+            self.workload(**options).run()
+
+    def test_required_model_evidence_is_reported_by_decode_mode(self):
+        self.service = FakeGroundedService(self.root / "memory.sqlite3")
+        self.service.model_evidence = {
+            "backend": "zeta-pretrained", "decode_mode": "cached", "model_id": "test/model",
+            "model_revision": "a" * 40, "tokenizer_id": "test/model", "tokenizer_revision": "a" * 40,
+            "zeta_revision": "b" * 40, "precision": "float32", "input_tokens": 10, "output_tokens": 4,
+            "model_execution_seconds": 0.1,
+        }
+        options = {
+            "steps": 2, "retrieval_plan": ((3, 2),), "retrieval_categories": ("exact",),
+            "checkpoint_authentication_key": b"k" * 32, "propagate_events": True,
+            "require_backend_execution": True, "require_model_evidence": True,
+        }
+        self.assertTrue(self.workload(**options).run()["complete"])
+        report = self.workload(**options).retrieval_report()
+        self.assertEqual(report["groups"][0]["model_execution_by_decode_mode"]["cached"],
+                         {"samples": 1, "mean_seconds": 0.1})
+        self.assertEqual(report["retrievals"][0]["model_execution"], self.service.model_evidence)
+
+    def test_required_model_evidence_cannot_be_omitted(self):
+        self.service = FakeGroundedService(self.root / "memory.sqlite3")
+        options = {
+            "steps": 2, "retrieval_plan": ((3, 2),), "retrieval_categories": ("exact",),
+            "checkpoint_authentication_key": b"k" * 32, "propagate_events": True,
+            "require_backend_execution": True, "require_model_evidence": True,
+        }
+        with self.assertRaisesRegex(RuntimeError, "lacks required synthetic model execution evidence"):
             self.workload(**options).run()
 
     def test_structured_questions_use_persisted_relationships_dates_and_distractors(self):

@@ -131,6 +131,8 @@ def main() -> None:
                         help="reject retrieval or generation cache hits using RAG execution evidence")
     parser.add_argument("--require-retrieval-evidence", action="store_true",
                         help="require audited synthetic chunk hashes when retrieval runs")
+    parser.add_argument("--require-model-evidence", action="store_true",
+                        help="require audited backend-reported model execution when generation runs")
     reconciliation = parser.add_mutually_exclusive_group()
     reconciliation.add_argument("--reconcile-pending-retrieval", action="store_true",
                                 help="check an unjournaled lost response against the audit; do not resend it")
@@ -217,6 +219,7 @@ def main() -> None:
         require_retrieval_evidence=args.require_retrieval_evidence,
         synthetic_dataset=args.synthetic_dataset,
         stability_identity=stability_identity,
+        require_model_evidence=args.require_model_evidence,
     )
     roots = [os.getpid(), args.service_pid]
     if args.mathmesh_service_pid is not None:

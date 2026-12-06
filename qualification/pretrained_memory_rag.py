@@ -1,6 +1,7 @@
 """Test-only framework-memory backend with local pretrained Zeta generation."""
 
 import os
+import time
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -30,9 +31,28 @@ class PretrainedMemoryRag:
 
     def generate(self, query: str, chunks: list[str]) -> str:
         with self._lock:
-            return self._generate(query, chunks)
+            answer, _ = self._generate(query, chunks, include_evidence=False)
+            return answer
 
-    def _generate(self, query: str, chunks: list[str]) -> str:
+    def generate_with_evidence(self, query: str, chunks: list[str]) -> tuple[str, dict[str, Any]]:
+        with self._lock:
+            answer, evidence = self._generate(query, chunks, include_evidence=True)
+            if evidence is None:
+                raise RuntimeError("model execution evidence is unavailable")
+            return answer, evidence
+
+    def _generate(
+        self, query: str, chunks: list[str], *, include_evidence: bool,
+    ) -> tuple[str, dict[str, Any] | None]:
+        provenance = getattr(self.runner, "provenance", None)
+        provenance_fields = ("model_id", "model_revision", "tokenizer_id", "tokenizer_revision",
+                             "repository_commit", "precision")
+        if include_evidence and (
+            not isinstance(provenance, dict)
+            or any(not isinstance(provenance.get(field), str) or not provenance[field]
+                   for field in provenance_fields)
+        ):
+            raise RuntimeError("initialized model provenance is required for execution evidence")
         if self.answer_mode == "repeat" and len(chunks) != 1:
             raise ValueError("exactly one stored fact is required")
         if not isinstance(query, str) or not query.strip() or any(not isinstance(chunk, str) for chunk in chunks):
@@ -63,16 +83,28 @@ class PretrainedMemoryRag:
             decode = self.runner.generate_tokens_replay
         else:
             decode = self.runner.generate_tokens_replay_equivalent
+        started = time.monotonic()
         output = decode(
             tokens, max_new_tokens=self.max_new_tokens, eos_token_id=tokenizer.eos_token_id
         )
+        elapsed = time.monotonic() - started
         generated = output["token_ids"]
         if not generated:
             raise ValueError("model produced no answer tokens")
         answer = tokenizer.decode(generated, skip_special_tokens=True).strip()
         if not answer:
             raise ValueError("model produced an empty answer")
-        return answer
+        evidence = None
+        if include_evidence:
+            evidence = {
+                "backend": "zeta-pretrained", "decode_mode": self.decode_mode,
+                "model_id": provenance["model_id"], "model_revision": provenance["model_revision"],
+                "tokenizer_id": provenance["tokenizer_id"], "tokenizer_revision": provenance["tokenizer_revision"],
+                "zeta_revision": provenance["repository_commit"], "precision": provenance["precision"],
+                "input_tokens": len(tokens), "output_tokens": len(generated),
+                "model_execution_seconds": elapsed,
+            }
+        return answer, evidence
 
 
 def create_adapter() -> PretrainedMemoryRag:

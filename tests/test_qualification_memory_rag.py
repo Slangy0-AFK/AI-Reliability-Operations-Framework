@@ -164,6 +164,11 @@ class FrameworkMemoryRagTests(unittest.TestCase):
         class Runner:
             tokenizer = Tokenizer()
             max_tokens = 128
+            provenance = {
+                "model_id": "test/model", "model_revision": "a" * 40,
+                "tokenizer_id": "test/model", "tokenizer_revision": "a" * 40,
+                "repository_commit": "b" * 40, "precision": "float32",
+            }
 
             def generate_tokens(self, tokens, *, max_new_tokens, eos_token_id):
                 return {"token_ids": [1]}
@@ -177,6 +182,10 @@ class FrameworkMemoryRagTests(unittest.TestCase):
         self.assertIn("The amber vault exists.", prompt)
         self.assertIn("The relay links the amber vault.", prompt)
         self.assertEqual("generated", adapter.generate("Where is zircon?", []))
+        answer, evidence = adapter.generate_with_evidence("Where is zircon?", [])
+        self.assertEqual((answer, evidence["backend"], evidence["decode_mode"]), ("generated", "zeta-pretrained", "cached"))
+        self.assertEqual((evidence["input_tokens"], evidence["output_tokens"]), (2, 1))
+        self.assertGreaterEqual(evidence["model_execution_seconds"], 0)
         with self.assertRaisesRegex(ValueError, "answer_mode"):
             PretrainedMemoryRag(object(), Runner(), answer_mode="invalid")
 

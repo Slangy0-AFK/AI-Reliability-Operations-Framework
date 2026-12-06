@@ -47,6 +47,31 @@ class StopCheck(Protocol):
     def latest_sample(self) -> ResourceSample | None: ...
 
 
+def _validate_model_evidence(evidence: Any) -> dict[str, Any]:
+    fields = {
+        "backend", "decode_mode", "model_id", "model_revision", "tokenizer_id", "tokenizer_revision",
+        "zeta_revision", "precision", "input_tokens", "output_tokens", "model_execution_seconds",
+    }
+    if not isinstance(evidence, dict) or set(evidence) != fields:
+        raise RuntimeError("invalid synthetic model execution evidence")
+    if (evidence["backend"] != "zeta-pretrained"
+            or not isinstance(evidence["decode_mode"], str)
+            or evidence["decode_mode"] not in {"cached", "replay", "replay-equivalent"}
+            or evidence["precision"] != "float32"
+            or any(not isinstance(evidence[name], str) or not 1 <= len(evidence[name]) <= 256
+                   for name in ("model_id", "tokenizer_id"))
+            or any(not isinstance(evidence[name], str) or re.fullmatch(r"[0-9a-f]{40}", evidence[name]) is None
+                   for name in ("model_revision", "tokenizer_revision", "zeta_revision"))
+            or any(type(evidence[name]) is not int or not 1 <= evidence[name] <= limit
+                   for name, limit in (("input_tokens", 8192), ("output_tokens", 256)))
+            or isinstance(evidence["model_execution_seconds"], bool)
+            or not isinstance(evidence["model_execution_seconds"], (int, float))
+            or not math.isfinite(evidence["model_execution_seconds"])
+            or evidence["model_execution_seconds"] < 0):
+        raise RuntimeError("invalid synthetic model execution evidence")
+    return evidence
+
+
 class SQLiteRagAudit:
     """Verify an actual local RAG audit row through a read-only connection."""
 
@@ -100,6 +125,10 @@ class SQLiteRagAudit:
                     or execution["retrieval"] == "not_run"):
                 raise RuntimeError("RAG audit has invalid synthetic retrieval evidence")
             decision["synthetic_retrieval_sha256"] = digests
+        if "synthetic_model_execution" in payload:
+            if execution["generation"] != "backend":
+                raise RuntimeError("model evidence exists without backend generation")
+            decision["synthetic_model_execution"] = _validate_model_evidence(payload["synthetic_model_execution"])
         return decision
 
     def wait_for_capacity(
@@ -147,6 +176,7 @@ class IntegratedMemoryWorkload:
         require_retrieval_evidence: bool = False,
         synthetic_dataset: str = "markers",
         stability_identity: str | None = None,
+        require_model_evidence: bool = False,
     ) -> None:
         for name, value in (("steps", steps), ("retrieval_interval", retrieval_interval)):
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -239,6 +269,10 @@ class IntegratedMemoryWorkload:
             or checkpoint_authentication_key is None
         ):
             raise ValueError("Stability integration requires an identity and authenticated checkpoints")
+        if not isinstance(require_model_evidence, bool) or (
+            require_model_evidence and retrieval_categories is None
+        ):
+            raise ValueError("model evidence requires grounded questions")
         if integration_audit is not None and (
             not callable(integration_audit) or not propagate_events or checkpoint_authentication_key is None
             or not isinstance(integration_audit_identity, str) or not integration_audit_identity
@@ -266,6 +300,7 @@ class IntegratedMemoryWorkload:
         self.require_retrieval_evidence = require_retrieval_evidence
         self.synthetic_dataset = synthetic_dataset
         self.stability_identity = stability_identity
+        self.require_model_evidence = require_model_evidence
         self.agent_id = agent_id
         self.retriever = retriever
         self.audit = audit
@@ -301,6 +336,8 @@ class IntegratedMemoryWorkload:
             config["synthetic_dataset"] = synthetic_dataset
         if stability_identity is not None:
             config["stability_identity"] = stability_identity
+        if require_model_evidence:
+            config["require_model_evidence"] = True
         self.journal = QualificationJournal(
             self.directory / "journal.sqlite3", run_id, config, min_free_bytes=min_free_bytes,
             authentication_key=checkpoint_authentication_key,
@@ -449,6 +486,9 @@ class IntegratedMemoryWorkload:
             raise RuntimeError("grounded retrieval used a cache or lacks execution evidence")
         if decision.get("released") is True and execution != {"retrieval": "backend", "generation": "backend"}:
             raise RuntimeError("released grounded answer lacks backend execution")
+        model_evidence = decision.get("synthetic_model_execution")
+        if self.require_model_evidence and execution["generation"] == "backend" and model_evidence is None:
+            raise RuntimeError("RAG audit lacks required synthetic model execution evidence")
         _, target = self._retrieval_target(action_number, memory_step)
         evidence = {
             "action": action_number, "request_id": event["correlation_id"], "memory_step": memory_step,
@@ -462,6 +502,10 @@ class IntegratedMemoryWorkload:
             "execution": execution, "outcome": score_answer(question, decision["released"], decision["answer"]),
             "loop_wait_seconds": wait, "retrieval_latency_seconds": latency, "event": event,
         }
+        if model_evidence is not None:
+            if execution["generation"] != "backend":
+                raise RuntimeError("model evidence exists without backend generation")
+            evidence["model_execution"] = _validate_model_evidence(model_evidence)
         digests = decision.get("synthetic_retrieval_sha256")
         if self.require_retrieval_evidence and execution["retrieval"] == "backend" and digests is None:
             raise RuntimeError("RAG audit lacks required synthetic retrieval evidence")
@@ -998,6 +1042,11 @@ class IntegratedMemoryWorkload:
                 and (category != "conflicting-fact" or item["conflict_sources_verified"] is True)
                 for item in items
             )
+            model_times: dict[str, list[float]] = {}
+            for item in items:
+                model = item.get("model_execution")
+                if model is not None:
+                    model_times.setdefault(model["decode_mode"], []).append(model["model_execution_seconds"])
             summaries.append({
                 "category": category, "distance_actions": distance, "distance_kind": kind,
                 "response_source": source, "queries": len(items), **counts,
@@ -1012,11 +1061,18 @@ class IntegratedMemoryWorkload:
                 "content_recall": matched / relevant if relevant else None,
                 "content_precision": matched / retrieved if retrieved else None,
                 "client_request_latency": latency,
+                "model_execution_by_decode_mode": {
+                    mode: {"samples": len(values), "mean_seconds": sum(values) / len(values)}
+                    for mode, values in sorted(model_times.items())
+                },
             })
         return {
             **state, "total_actions": self._total_actions(), "complete": state["completed_step"] == self._total_actions(),
             "retrievals": results, "groups": summaries,
-            "provenance": "RAG backend execution is recorded per result; model execution is not independently established",
+            "provenance": (
+                "model execution evidence is backend-reported, not independently attested; "
+                "decode modes and individual evidence are recorded per result"
+            ),
             "latency_scope": "client governed request only; excludes capacity wait, verification and audit delivery",
             "precision_recall_scope": (
                 "micro-averaged distinct synthetic content hashes, not source identities; "

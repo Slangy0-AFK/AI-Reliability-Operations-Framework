@@ -200,6 +200,15 @@ measured queries; unavailable evidence is not treated as an empty retrieval.
 Do not enable RAG's digest option for sensitive data: hashes can reveal
 low-entropy text by guessing. The latency excludes gate wait, checkpoint,
 verification and integration-audit delivery, and is not full-workload latency.
+With RAG revision `0483e0fcfcdd348a3102857a65e495b5b697d6e8`,
+`GOVERNOR_SYNTHETIC_MODEL_EVIDENCE=1` and `--require-model-evidence`, the
+pretrained adapter records model/tokenizer/Zeta revisions, token counts,
+decode mode and model execution time in the audit. Missing evidence when
+generation was attempted fails the action. These fields are reported by the
+backend and are not an independent model attestation. `cached` refers to
+per-request model KV caching, not cached answers; `replay` and
+`replay-equivalent` are reported separately and do not by themselves establish
+qualification.
 
 The reported distance for `updated-fact` is the anchor to a prior version, not
 the distance to the latest answer. It checks the current version after earlier
