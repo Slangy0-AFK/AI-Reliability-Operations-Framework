@@ -6,6 +6,7 @@ import math
 import sqlite3
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -18,11 +19,14 @@ class GovernedRetrieval(Protocol):
     def govern_query(
         self, agent_id: str, query: str, experiment_id: str, *,
         include_answer: bool = False, timeout_seconds: float = 30.0,
+        event: dict[str, Any] | None = None,
     ) -> dict[str, Any]: ...
 
 
 class RagAudit(Protocol):
-    def verify_release(self, request_id: str, agent_id: str, answer: str) -> None: ...
+    def verify_release(
+        self, request_id: str, agent_id: str, answer: str, event: dict[str, Any] | None = None,
+    ) -> None: ...
 
     def wait_for_capacity(self, agent_id: str, timeout_seconds: float, supervisor: "StopCheck | None") -> None: ...
 
@@ -40,13 +44,16 @@ class SQLiteRagAudit:
     def __init__(self, path: Path) -> None:
         self.path = Path(path).resolve(strict=True)
 
-    def verify_release(self, request_id: str, agent_id: str, answer: str) -> None:
+    def verify_release(
+        self, request_id: str, agent_id: str, answer: str, event: dict[str, Any] | None = None,
+    ) -> None:
         with sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True) as db:
             rows = db.execute(
                 "SELECT agent_id, decision, payload FROM log WHERE request_id=?", (request_id,)
             ).fetchall()
         if (len(rows) != 1 or rows[0][0] != agent_id or rows[0][1] != "release"
-                or json.loads(rows[0][2]).get("answer") != answer):
+                or json.loads(rows[0][2]).get("answer") != answer
+                or (event is not None and json.loads(rows[0][2]).get("event") != event)):
             raise RuntimeError("RAG audit does not contain exactly one matching release")
 
     def wait_for_capacity(
@@ -81,7 +88,7 @@ class IntegratedMemoryWorkload:
         self, directory: Path, run_id: str, *, steps: int, retrieval_interval: int,
         distance_steps: int, agent_id: str, service_identity: str,
         retriever: GovernedRetrieval, audit: RagAudit, min_free_bytes: int = 0,
-        loop_wait_timeout_seconds: float = 330,
+        loop_wait_timeout_seconds: float = 330, propagate_events: bool = False,
     ) -> None:
         for name, value in (("steps", steps), ("retrieval_interval", retrieval_interval)):
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -90,6 +97,8 @@ class IntegratedMemoryWorkload:
             raise ValueError("distance_steps must be a non-negative integer")
         if not agent_id or not service_identity:
             raise ValueError("agent_id and service_identity are required")
+        if not isinstance(propagate_events, bool):
+            raise ValueError("propagate_events must be a boolean")
         if (isinstance(loop_wait_timeout_seconds, bool)
                 or not isinstance(loop_wait_timeout_seconds, (int, float))
                 or not math.isfinite(loop_wait_timeout_seconds) or loop_wait_timeout_seconds <= 0):
@@ -104,12 +113,15 @@ class IntegratedMemoryWorkload:
         self.retriever = retriever
         self.audit = audit
         self.loop_wait_timeout_seconds = loop_wait_timeout_seconds
+        self.propagate_events = propagate_events
         config = {
             "schema": 1, "steps": steps, "retrieval_interval": retrieval_interval,
             "distance_steps": distance_steps, "agent_id": agent_id,
             "service_identity": service_identity,
             "workload": "synthetic-exact-key-v2",
         }
+        if propagate_events:
+            config["event_schema_version"] = 1
         self.journal = QualificationJournal(
             self.directory / "journal.sqlite3", run_id, config, min_free_bytes=min_free_bytes
         )
@@ -137,6 +149,14 @@ class IntegratedMemoryWorkload:
 
     def _checkpoint_name(self, action_number: int, kind: str) -> str:
         return f"qualification:{self.run_id}:{kind}:{action_number}"
+
+    def _event(self, action_number: int, request_id: str, timestamp: str) -> dict[str, Any]:
+        return {
+            "schema_version": 1,
+            "event_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{self.run_id}:event:{action_number}")),
+            "correlation_id": request_id, "occurred_at": timestamp,
+            "source": "framework", "action": "memory.retrieve",
+        }
 
     def _check_failed_actions(self) -> None:
         with sqlite3.connect(self.journal.path) as db:
@@ -194,9 +214,26 @@ class IntegratedMemoryWorkload:
                 "answer_sha256": hashlib.sha256(self._fact(target).encode()).hexdigest(), "released": True,
                 "loop_wait_seconds": wait,
             }
+            if self.propagate_events:
+                intent = self.memory.restore(self._checkpoint_name(action_number, "intent"))
+                event = intent.get("event") if isinstance(intent, dict) else None
+                timestamp = event.get("occurred_at") if isinstance(event, dict) else None
+                try:
+                    parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                except (ValueError, AttributeError):
+                    raise RuntimeError(f"retrieval event {action_number} has invalid timestamp") from None
+                if (parsed.tzinfo is None or parsed.utcoffset() != timezone.utc.utcoffset(parsed)
+                        or event != self._event(action_number, expected["request_id"], timestamp)
+                        or intent != {"request_id": expected["request_id"],
+                                      "action": action_number, "event": event}):
+                    raise RuntimeError(f"retrieval event {action_number} is corrupt")
+                expected["event"] = event
             if saved != expected:
                 raise RuntimeError(f"retrieval checkpoint {action_number} is missing or corrupt")
-            self.audit.verify_release(expected["request_id"], self.agent_id, self._fact(target))
+            if self.propagate_events:
+                self.audit.verify_release(expected["request_id"], self.agent_id, self._fact(target), event)
+            else:
+                self.audit.verify_release(expected["request_id"], self.agent_id, self._fact(target))
 
     def _write(self, memory_step: int) -> dict[str, Any]:
         key, value = self._key(memory_step), self._fact(memory_step)
@@ -216,23 +253,35 @@ class IntegratedMemoryWorkload:
         intent = self._checkpoint_name(action_number, "intent")
         if self.memory.restore(intent) is not None:
             raise RuntimeError(f"remote action {action_number} has an unresolved request intent")
-        self.memory.checkpoint(intent, {"request_id": request_id, "action": action_number})
+        intent_data = {"request_id": request_id, "action": action_number}
+        event = None
+        if self.propagate_events:
+            event = self._event(action_number, request_id, datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
+            intent_data["event"] = event
+        self.memory.checkpoint(intent, intent_data)
+        event_options = {"event": event} if event is not None else {}
         result = self.retriever.govern_query(
             self.agent_id, f"retrieve memory {key}", request_id,
-            include_answer=True, timeout_seconds=120,
+            include_answer=True, timeout_seconds=120, **event_options,
         )
         metadata = result.get("response_metadata", {})
         if (result.get("status") != "PASS" or metadata.get("released") is not True
                 or ("request_id" in metadata and metadata["request_id"] != request_id)
-                or result.get("answer") != self._fact(target)):
+                or result.get("answer") != self._fact(target)
+                or (event is not None and result.get("event") != event)):
             raise RuntimeError(f"governed retrieval failed correctness or correlation at action {action_number}")
-        self.audit.verify_release(request_id, self.agent_id, self._fact(target))
+        if event is not None:
+            self.audit.verify_release(request_id, self.agent_id, self._fact(target), event)
+        else:
+            self.audit.verify_release(request_id, self.agent_id, self._fact(target))
         evidence = {
             "action": action_number, "request_id": request_id, "memory_step": memory_step,
             "target_step": target, "distance_steps": memory_step - target,
             "key": key, "answer_sha256": hashlib.sha256(result["answer"].encode()).hexdigest(),
             "released": True, "loop_wait_seconds": loop_wait_seconds,
         }
+        if event is not None:
+            evidence["event"] = event
         self.memory.checkpoint(self._checkpoint_name(action_number, "result"), evidence)
         if self.memory.restore(self._checkpoint_name(action_number, "result")) != evidence:
             raise RuntimeError("retrieval checkpoint verification failed")

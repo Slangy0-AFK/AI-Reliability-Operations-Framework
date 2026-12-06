@@ -34,6 +34,7 @@ def main() -> None:
     parser.add_argument("--retrieval-interval", type=int, required=True)
     parser.add_argument("--distance-steps", type=int, required=True)
     parser.add_argument("--max-actions", type=int)
+    parser.add_argument("--propagate-events", action="store_true")
     parser.add_argument("--loop-wait-timeout-seconds", type=float, default=330)
     parser.add_argument("--min-free-bytes", type=int, default=2 * 1024**3)
     parser.add_argument("--min-available-memory-bytes", type=int, default=4 * 1024**3)
@@ -61,6 +62,7 @@ def main() -> None:
         distance_steps=args.distance_steps, agent_id=args.agent_id,
         service_identity=f"{args.rag_url.rstrip('/')}|{audit.path}", retriever=adapter, audit=audit,
         min_free_bytes=args.min_free_bytes, loop_wait_timeout_seconds=args.loop_wait_timeout_seconds,
+        propagate_events=args.propagate_events,
     )
     with ResourceSupervisor(
         [os.getpid(), args.service_pid], disk_limits={args.state_dir: args.min_free_bytes,

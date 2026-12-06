@@ -9,6 +9,13 @@ the expected value and exactly one matching row in the actual RAG SQLite audit;
 their request IDs, external-memory **step** distance and answer hashes are
 stored in checksummed framework checkpoints.
 
+With `--propagate-events`, the workload sends version 1 event metadata through
+Recall to the actual RAG `/govern` API. It checks the echoed event and matching
+audit payload, then rechecks both checkpoint and audit on resume. This opt-in
+changes the journal configuration and cannot be enabled on an existing run.
+The metadata is not authenticated, and no propagation into model internals,
+Zeta, Stability, or MathMesh is claimed. Use only non-sensitive event metadata.
+
 On resume the journal, saved memory and completed retrieval checkpoints and
 audit rows are verified. Memory writes use idempotent batch keys. Before a
 remote request, a persistent intent is written; an interrupted or failed
@@ -38,8 +45,8 @@ PYTHONPATH=. /path/to/venv/bin/python qualification/integrated_workload_probe.py
 The command starts and stops a disposable actual RAG service, registers a
 temporary test agent, writes five distinct facts and five versions of the
 current value, checks two audited
-retrievals, interrupts between actions, stops and restarts the service, and
-resumes. The test service enables the opt-in RAG bearer-authentication
+retrievals with versioned events, interrupts between actions, stops and restarts
+the service, and resumes. The test service enables the opt-in RAG bearer-authentication
 change; missing and invalid credentials are rejected. It uses extractive
 responses, **not an LLM**. Optionally add
 `--zeta-repository /path/to/zeta --model-directory /path/to/pinned/snapshot`

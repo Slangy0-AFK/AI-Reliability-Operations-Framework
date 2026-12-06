@@ -3,12 +3,13 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import patch
 
 from ai_reliability.errors import IntegrityError, PermissionDenied
 from ai_reliability.memory import MemoryStore
 from qualification.framework_memory_rag import FrameworkMemoryRag, create_adapter
-from qualification.pretrained_memory_rag import PretrainedMemoryRag
+from qualification.pretrained_memory_rag import PretrainedMemoryRag, create_adapter as create_pretrained_adapter
 
 
 class FrameworkMemoryRagTests(unittest.TestCase):
@@ -102,3 +103,43 @@ class FrameworkMemoryRagTests(unittest.TestCase):
             runner.max_tokens = 3
             with self.assertRaisesRegex(ValueError, "context"):
                 adapter.generate("retrieve memory key", ["stored fact"])
+            with self.assertRaisesRegex(ValueError, "tokenizer input"):
+                adapter.generate("retrieve memory key", ["x" * 97])
+
+    def test_pretrained_configuration_is_checked_before_model_initialization(self):
+        module = ModuleType("adapters.zeta_pretrained_runner")
+        module.MODEL_ID, module.MODEL_REVISION = "test", "revision"
+
+        class Runner:
+            def __init__(self, path, **limits):
+                self.limits = limits
+
+            def initialize(self, **kwargs):
+                pass
+
+        module.PretrainedZetaRunner = Runner
+        env = {
+            "FRAMEWORK_MEMORY_RAG_TEST_ONLY": "1",
+            "FRAMEWORK_MEMORY_RAG_PATH": "unused",
+            "FRAMEWORK_RAG_MODEL_DIRECTORY": "unused",
+            "FRAMEWORK_RAG_MAX_TOKENS": "200",
+            "FRAMEWORK_RAG_MAX_NEW_TOKENS": "24",
+            "FRAMEWORK_RAG_MAX_REQUEST_BYTES": "1000",
+            "FRAMEWORK_RAG_MAX_ATTENTION_WORK": "2000",
+        }
+        with patch.dict(os.environ, env, clear=True), \
+             patch.dict("sys.modules", {"adapters.zeta_pretrained_runner": module}), \
+             patch("qualification.pretrained_memory_rag.FrameworkMemoryRag", return_value=object()):
+            adapter = create_pretrained_adapter()
+            self.assertEqual(adapter.max_new_tokens, 24)
+            self.assertEqual(adapter.runner.limits, {
+                "max_tokens": 200, "max_request_bytes": 1000, "max_attention_work": 2000,
+            })
+            for name, value in (("FRAMEWORK_RAG_MAX_TOKENS", "8193"),
+                                ("FRAMEWORK_RAG_MAX_NEW_TOKENS", "200"),
+                                ("FRAMEWORK_RAG_MAX_REQUEST_BYTES", "536870913"),
+                                ("FRAMEWORK_RAG_MAX_ATTENTION_WORK", "-1")):
+                with self.subTest(name=name), patch.dict(os.environ, {name: value}), \
+                     patch.object(module, "PretrainedZetaRunner", side_effect=AssertionError("loaded")):
+                    with self.assertRaises(ValueError):
+                        create_pretrained_adapter()

@@ -13,8 +13,8 @@ class PretrainedMemoryRag:
 
     def __init__(self, memory: FrameworkMemoryRag, runner: Any, *, max_new_tokens: int = 16,
                  decode_mode: str = "cached") -> None:
-        if isinstance(max_new_tokens, bool) or not isinstance(max_new_tokens, int) or not 1 <= max_new_tokens <= 16:
-            raise ValueError("max_new_tokens must be between 1 and 16")
+        if isinstance(max_new_tokens, bool) or not isinstance(max_new_tokens, int) or not 1 <= max_new_tokens <= 256:
+            raise ValueError("max_new_tokens must be between 1 and 256")
         if decode_mode not in {"cached", "replay", "replay-equivalent"}:
             raise ValueError("decode_mode must be cached, replay, or replay-equivalent")
         self.memory, self.runner, self.max_new_tokens = memory, runner, max_new_tokens
@@ -34,6 +34,8 @@ class PretrainedMemoryRag:
         tokenizer = self.runner.tokenizer
         if tokenizer is None:
             raise RuntimeError("model tokenizer is not initialized")
+        if not isinstance(chunks[0], str) or len(chunks[0]) > self.runner.max_tokens * 32:
+            raise ValueError("stored fact exceeds bounded tokenizer input size")
         tokens = tokenizer.apply_chat_template(
             [{"role": "user", "content": f"Repeat this sentence exactly, without adding anything:\n{chunks[0]}"}],
             tokenize=True, add_generation_prompt=True,
@@ -68,9 +70,25 @@ def create_adapter() -> PretrainedMemoryRag:
     decode_mode = os.environ.get("FRAMEWORK_RAG_DECODE_MODE", "cached")
     if decode_mode not in {"cached", "replay", "replay-equivalent"}:
         raise ValueError("decode_mode must be cached, replay, or replay-equivalent")
+    def limit(name: str, default: int, maximum: int) -> int:
+        raw = os.environ.get(name, str(default))
+        if not raw.isascii() or not raw.isdecimal() or len(raw) > 10:
+            raise ValueError(f"{name} must be a positive integer no greater than {maximum}")
+        value = int(raw)
+        if not 1 <= value <= maximum:
+            raise ValueError(f"{name} must be a positive integer no greater than {maximum}")
+        return value
+
+    max_tokens = limit("FRAMEWORK_RAG_MAX_TOKENS", 128, 8192)
+    max_new_tokens = limit("FRAMEWORK_RAG_MAX_NEW_TOKENS", 16, 256)
+    max_request_bytes = limit("FRAMEWORK_RAG_MAX_REQUEST_BYTES", 512 * 1024 * 1024, 512 * 1024 * 1024)
+    max_attention_work = limit("FRAMEWORK_RAG_MAX_ATTENTION_WORK", 1_000_000_000, 1_000_000_000)
+    if max_new_tokens >= max_tokens:
+        raise ValueError("FRAMEWORK_RAG_MAX_NEW_TOKENS must be less than FRAMEWORK_RAG_MAX_TOKENS")
     from adapters.zeta_pretrained_runner import MODEL_ID, MODEL_REVISION, PretrainedZetaRunner
 
     memory = FrameworkMemoryRag(Path(memory_path))
-    runner = PretrainedZetaRunner(Path(model_path), max_tokens=64)
+    runner = PretrainedZetaRunner(Path(model_path), max_tokens=max_tokens,
+                                  max_request_bytes=max_request_bytes, max_attention_work=max_attention_work)
     runner.initialize(model_id=MODEL_ID, revision=MODEL_REVISION, precision="float32")
-    return PretrainedMemoryRag(memory, runner, decode_mode=decode_mode)
+    return PretrainedMemoryRag(memory, runner, max_new_tokens=max_new_tokens, decode_mode=decode_mode)

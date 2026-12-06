@@ -1,0 +1,11 @@
+{
+  "status": "PASS",
+  "service": "actual disposable MathMesh",
+  "fault": "client-side response loss after receiving server response",
+  "matching_sequence": 1,
+  "matching_row_status": "FOUND_UNVERIFIED",
+  "chain_ok": true,
+  "chain_checked": 1,
+  "writes_attempted": 1,
+  "limitations": "not a mid-write network disconnect or exactly-once proof"
+}

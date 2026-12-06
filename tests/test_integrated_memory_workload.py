@@ -18,11 +18,15 @@ class FakeService:
         if self.interrupt:
             raise KeyboardInterrupt()
         answer = self.store.get(query.removeprefix("retrieve memory ")).value
-        self.rows[experiment_id] = (agent_id, answer)
-        return {"status": "PASS", "response_metadata": {"released": True}, "answer": answer}
+        event = kwargs.get("event")
+        self.rows[experiment_id] = (agent_id, answer, event)
+        result = {"status": "PASS", "response_metadata": {"released": True}, "answer": answer}
+        if event is not None:
+            result["event"] = event
+        return result
 
-    def verify_release(self, request_id, agent_id, answer):
-        if self.rows.get(request_id) != (agent_id, answer):
+    def verify_release(self, request_id, agent_id, answer, event=None):
+        if self.rows.get(request_id) != (agent_id, answer, event):
             raise RuntimeError("audit mismatch")
 
     def wait_for_capacity(self, agent_id, timeout_seconds, supervisor):
@@ -73,6 +77,19 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "incomplete or corrupted"):
             self.workload().run()
 
+    def test_event_is_checked_against_audit_after_resume(self):
+        self.workload(propagate_events=True).run(max_actions=3)
+        checkpoint = self.service.store.restore("qualification:run-1:result:3")
+        event = checkpoint["event"]
+        self.assertEqual(event["correlation_id"], checkpoint["request_id"])
+        self.assertEqual(event["schema_version"], 1)
+        self.workload(propagate_events=True).run()
+        request_id = checkpoint["request_id"]
+        agent, answer, _ = self.service.rows[request_id]
+        self.service.rows[request_id] = (agent, answer, {**event, "action": "wrong"})
+        with self.assertRaisesRegex(RuntimeError, "audit mismatch"):
+            self.workload(propagate_events=True).run()
+
     def test_interrupted_remote_call_requires_reconciliation(self):
         self.service.interrupt = True
         with self.assertRaises(KeyboardInterrupt):
@@ -117,6 +134,8 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         audit.verify_release("id", "agent", "fact")
         with self.assertRaisesRegex(RuntimeError, "matching release"):
             audit.verify_release("id", "agent", "different")
+        with self.assertRaisesRegex(RuntimeError, "matching release"):
+            audit.verify_release("id", "agent", "fact", {"schema_version": 1})
         with sqlite3.connect(path) as db:
             db.execute("INSERT INTO log VALUES (?, ?, ?, ?)", ("id", "agent", "release", '{"answer":"fact"}'))
         with self.assertRaisesRegex(RuntimeError, "matching release"):

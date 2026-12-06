@@ -96,6 +96,7 @@ def main() -> None:
                         "--recall-repository", str(recall), "--rag-url", base, "--service-pid", str(pid),
                         "--run-id", "probe", "--agent-id", agent, "--steps", "5",
                         "--retrieval-interval", "2", "--distance-steps", "1",
+                        "--propagate-events",
                         "--min-available-memory-bytes", str(1024**3),
                         "--max-tree-rss-bytes", str(3 * 1024**3), *extra,
                     ]
@@ -137,6 +138,7 @@ def main() -> None:
                     "service_failure_detected_and_restarted": True,
                     "missing_and_invalid_bearer_status": 401,
                     "sampled_process_tree_actions": len(actions),
+                    "versioned_rag_events_verified": 2,
                     "scope": "synthetic exact-key external memory; not long-context or 300K qualification",
                 }, indent=2))
             finally:
