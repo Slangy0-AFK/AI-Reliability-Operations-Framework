@@ -1,0 +1,92 @@
+{
+  "command": [
+    "prlimit",
+    "--as=2300000000",
+    "--",
+    "/home/codespace/.copilot/session-state/420b71ab-c62e-456d-8cc7-29f7b80a66df/files/pretrained-service-clean-venv/bin/python",
+    "/workspaces/AI-Reliability-Operations-Framework/qualification/model_lexical_probe.py",
+    "--rag-repository",
+    "/home/codespace/.copilot/session-state/420b71ab-c62e-456d-8cc7-29f7b80a66df/files/rag-inspection",
+    "--recall-repository",
+    "/home/codespace/.copilot/session-state/420b71ab-c62e-456d-8cc7-29f7b80a66df/files/Recall-qualification",
+    "--zeta-repository",
+    "/home/codespace/.copilot/session-state/420b71ab-c62e-456d-8cc7-29f7b80a66df/files/zeta-scaling-toolkit",
+    "--model-directory",
+    "/home/codespace/.copilot/session-state/420b71ab-c62e-456d-8cc7-29f7b80a66df/files/smollm2-135m-pinned"
+  ],
+  "startup_available_bytes": 3986599936,
+  "startup_minimum_bytes": 3221225472,
+  "stop_available_bytes": 2147483648,
+  "max_tree_rss_bytes": 1677721600,
+  "child_address_space_bytes": 2300000000,
+  "reason": null,
+  "returncode": 0,
+  "stderr": "",
+  "sampled_peak_tree_rss_bytes": 1106702336,
+  "sampled_minimum_available_bytes": 3007602688,
+  "elapsed_seconds": 10.435237850000703,
+  "execution_status": "PASS",
+  "output": {
+    "status": "PASS",
+    "queries": [
+      {
+        "question": "What does the amber vault contain?",
+        "expected": "The amber vault contains cobalt marbles.",
+        "answer": "The amber vault contains cobalt marbles.",
+        "released": true,
+        "reason": "rag",
+        "exact_match": true,
+        "elapsed_seconds": 1.3192715069999394,
+        "correlation_id": "2b0a9323-ba7b-46c4-9f76-36ba23589ef7",
+        "event": {
+          "schema_version": 1,
+          "event_id": "2a850ae5-a788-4317-8183-add047a3d57d",
+          "correlation_id": "2b0a9323-ba7b-46c4-9f76-36ba23589ef7",
+          "occurred_at": "2026-12-06T17:34:07.490061Z",
+          "source": "framework",
+          "action": "memory.search"
+        }
+      },
+      {
+        "question": "What is inside the amber vault?",
+        "expected": "The amber vault contains silver marbles.",
+        "answer": "The amber vault contains silver marbles.",
+        "released": true,
+        "reason": "rag",
+        "exact_match": true,
+        "elapsed_seconds": 1.3201386429991544,
+        "correlation_id": "931226fe-7985-467c-8f28-ab73dca69171",
+        "event": {
+          "schema_version": 1,
+          "event_id": "f9bf49cf-9724-4fd7-847e-76ef5fd1f0a7",
+          "correlation_id": "931226fe-7985-467c-8f28-ab73dca69171",
+          "occurred_at": "2026-12-06T17:34:08.811542Z",
+          "source": "framework",
+          "action": "memory.search"
+        }
+      },
+      {
+        "question": "What happened to the zircon?",
+        "expected": null,
+        "answer": null,
+        "released": false,
+        "reason": "citation_check",
+        "exact_match": null,
+        "elapsed_seconds": 1.6953071730004012,
+        "correlation_id": "c8e74909-6a24-4e05-a72e-9e7fa3abf09e",
+        "event": {
+          "schema_version": 1,
+          "event_id": "6c4ee2a5-f81a-4ead-a1c0-fad33a06749c",
+          "correlation_id": "c8e74909-6a24-4e05-a72e-9e7fa3abf09e",
+          "occurred_at": "2026-12-06T17:34:10.133528Z",
+          "source": "framework",
+          "action": "memory.search"
+        }
+      }
+    ],
+    "audited_requests": 3,
+    "retrieval": "SQLite FTS lexical",
+    "generation": "live pinned SmolLM2-135M with reference-checked Zeta runner",
+    "limitations": "three short synthetic queries; not long-distance or a benchmark"
+  }
+}

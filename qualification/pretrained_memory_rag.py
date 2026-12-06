@@ -5,20 +5,24 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from qualification.framework_memory_rag import FrameworkMemoryRag
+from qualification.framework_memory_rag import FrameworkMemoryRag, FrameworkMemorySearchRag
 
 
 class PretrainedMemoryRag:
     version = None
 
-    def __init__(self, memory: FrameworkMemoryRag, runner: Any, *, max_new_tokens: int = 16,
-                 decode_mode: str = "cached") -> None:
+    def __init__(self, memory: FrameworkMemoryRag | FrameworkMemorySearchRag, runner: Any, *,
+                 max_new_tokens: int = 16, decode_mode: str = "cached",
+                 answer_mode: str = "repeat") -> None:
         if isinstance(max_new_tokens, bool) or not isinstance(max_new_tokens, int) or not 1 <= max_new_tokens <= 256:
             raise ValueError("max_new_tokens must be between 1 and 256")
         if decode_mode not in {"cached", "replay", "replay-equivalent"}:
             raise ValueError("decode_mode must be cached, replay, or replay-equivalent")
+        if answer_mode not in {"repeat", "question"}:
+            raise ValueError("answer_mode must be repeat or question")
         self.memory, self.runner, self.max_new_tokens = memory, runner, max_new_tokens
         self.decode_mode = decode_mode
+        self.answer_mode = answer_mode
         self._lock = Lock()
 
     def retrieve(self, query: str) -> list[str]:
@@ -26,18 +30,29 @@ class PretrainedMemoryRag:
 
     def generate(self, query: str, chunks: list[str]) -> str:
         with self._lock:
-            return self._generate(chunks)
+            return self._generate(query, chunks)
 
-    def _generate(self, chunks: list[str]) -> str:
-        if len(chunks) != 1:
+    def _generate(self, query: str, chunks: list[str]) -> str:
+        if self.answer_mode == "repeat" and len(chunks) != 1:
             raise ValueError("exactly one stored fact is required")
+        if not isinstance(query, str) or not query.strip() or any(not isinstance(chunk, str) for chunk in chunks):
+            raise ValueError("query and retrieved sources must be strings")
         tokenizer = self.runner.tokenizer
         if tokenizer is None:
             raise RuntimeError("model tokenizer is not initialized")
-        if not isinstance(chunks[0], str) or len(chunks[0]) > self.runner.max_tokens * 32:
+        if self.answer_mode == "repeat":
+            prompt = f"Repeat this sentence exactly, without adding anything:\n{chunks[0]}"
+        else:
+            sources = "\n".join(chunks)
+            prompt = (
+                "Answer the question in a complete sentence using only these sources. "
+                "If the answer is not provided, say: I cannot answer from the supplied sources.\n"
+                f"Sources:\n{sources}\nQuestion: {query}"
+            )
+        if len(prompt) > self.runner.max_tokens * 32:
             raise ValueError("stored fact exceeds bounded tokenizer input size")
         tokens = tokenizer.apply_chat_template(
-            [{"role": "user", "content": f"Repeat this sentence exactly, without adding anything:\n{chunks[0]}"}],
+            [{"role": "user", "content": prompt}],
             tokenize=True, add_generation_prompt=True,
         )
         if len(tokens) + self.max_new_tokens > self.runner.max_tokens:
@@ -70,6 +85,12 @@ def create_adapter() -> PretrainedMemoryRag:
     decode_mode = os.environ.get("FRAMEWORK_RAG_DECODE_MODE", "cached")
     if decode_mode not in {"cached", "replay", "replay-equivalent"}:
         raise ValueError("decode_mode must be cached, replay, or replay-equivalent")
+    retrieval_mode = os.environ.get("FRAMEWORK_RAG_RETRIEVAL_MODE", "exact-key")
+    if retrieval_mode not in {"exact-key", "lexical"}:
+        raise ValueError("FRAMEWORK_RAG_RETRIEVAL_MODE must be exact-key or lexical")
+    model_size = os.environ.get("FRAMEWORK_RAG_MODEL_SIZE", "360m")
+    if model_size not in {"135m", "360m"}:
+        raise ValueError("FRAMEWORK_RAG_MODEL_SIZE must be 135m or 360m")
     def limit(name: str, default: int, maximum: int) -> int:
         raw = os.environ.get(name, str(default))
         if not raw.isascii() or not raw.isdecimal() or len(raw) > 10:
@@ -85,10 +106,16 @@ def create_adapter() -> PretrainedMemoryRag:
     max_attention_work = limit("FRAMEWORK_RAG_MAX_ATTENTION_WORK", 1_000_000_000, 1_000_000_000)
     if max_new_tokens >= max_tokens:
         raise ValueError("FRAMEWORK_RAG_MAX_NEW_TOKENS must be less than FRAMEWORK_RAG_MAX_TOKENS")
-    from adapters.zeta_pretrained_runner import MODEL_ID, MODEL_REVISION, PretrainedZetaRunner
+    from adapters.zeta_pretrained_runner import (
+        MODEL_ID, MODEL_REVISION, SMALL_MODEL_ID, SMALL_MODEL_REVISION, PretrainedZetaRunner,
+    )
 
-    memory = FrameworkMemoryRag(Path(memory_path))
+    memory = (FrameworkMemoryRag(Path(memory_path)) if retrieval_mode == "exact-key"
+              else FrameworkMemorySearchRag(Path(memory_path)))
     runner = PretrainedZetaRunner(Path(model_path), max_tokens=max_tokens,
                                   max_request_bytes=max_request_bytes, max_attention_work=max_attention_work)
-    runner.initialize(model_id=MODEL_ID, revision=MODEL_REVISION, precision="float32")
-    return PretrainedMemoryRag(memory, runner, max_new_tokens=max_new_tokens, decode_mode=decode_mode)
+    model_id, revision = ((SMALL_MODEL_ID, SMALL_MODEL_REVISION) if model_size == "135m"
+                          else (MODEL_ID, MODEL_REVISION))
+    runner.initialize(model_id=model_id, revision=revision, precision="float32")
+    return PretrainedMemoryRag(memory, runner, max_new_tokens=max_new_tokens, decode_mode=decode_mode,
+                               answer_mode="repeat" if retrieval_mode == "exact-key" else "question")

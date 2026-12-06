@@ -133,6 +133,68 @@ class MemorySecurityTests(unittest.TestCase):
         with self.assertRaises(IntegrityError):
             self.store.load_session("session-corrupt")
 
+    def test_lexical_search_tracks_versions_deletions_and_corruption(self):
+        self.store.put("vault", "The amber vault contains cobalt marbles.", "test")
+        self.store.enable_lexical_search()
+        self.assertEqual(["vault"], [record.key for record in self.store.search_lexical(["amber", "cobalt"])])
+        self.store.put("vault", "The amber vault contains silver marbles.", "test")
+        self.assertEqual([], self.store.search_lexical(["cobalt"]))
+        self.assertEqual(["silver"], [
+            "silver" for record in self.store.search_lexical(["silver"]) if "silver" in record.value
+        ])
+        self.store.put_many([("relay", "The copper relay connects the station.", "test")])
+        self.assertEqual(["relay"], [record.key for record in self.store.search_lexical(["copper"])])
+        self.store.delete("relay")
+        self.assertEqual([], self.store.search_lexical(["copper"]))
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE memories SET value='tampered silver fact' WHERE key='vault' AND version=2")
+        with self.assertRaises(IntegrityError):
+            self.store.search_lexical(["tampered"])
+        self.store.enable_lexical_search()
+
+    def test_lexical_search_requires_policy_and_rejects_bad_terms_or_incomplete_index(self):
+        self.store.put("key", "synthetic blue fact", "test")
+        self.store.enable_lexical_search()
+        protected = MemoryStore(
+            self.path, authorize=lambda *_: (_ for _ in ()).throw(PermissionDenied("denied")),
+            authorize_reads=True,
+        )
+        with self.assertRaises(PermissionDenied):
+            protected.search_lexical(["blue"])
+        with self.assertRaises(PermissionDenied):
+            protected.enable_lexical_search()
+        for terms in ([], ["blue OR secret"], ["x"] * 17, "blue"):
+            with self.subTest(terms=terms), self.assertRaises(ValueError):
+                self.store.search_lexical(terms)
+        with sqlite3.connect(self.path) as db:
+            db.execute("DROP TRIGGER memory_search_update_v1")
+        with self.assertRaisesRegex(IntegrityError, "incomplete"):
+            self.store.enable_lexical_search()
+
+    def test_lexical_index_rebuild_expiry_rollback_and_concurrent_writes(self):
+        self.store.put("expired", "earlier amber memory", "test")
+        self.store.put("expired", "newer amber memory", "test")
+        self.store.enable_lexical_search()
+        self.assertEqual(["newer amber memory"], [r.value for r in self.store.search_lexical(["amber"])])
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE memories SET expires_at='2000-01-01T00:00:00+00:00' "
+                       "WHERE key='expired' AND version=2")
+            db.execute("CREATE TRIGGER reject_bad_lexical BEFORE INSERT ON memories "
+                       "WHEN NEW.key='bad' BEGIN SELECT RAISE(ABORT, 'rejected'); END")
+        self.assertEqual([], self.store.search_lexical(["amber"]))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.put_many([("rolled-back", "rollbackmarker", "test"), ("bad", "x", "test")])
+        self.assertEqual([], self.store.search_lexical(["rollbackmarker"]))
+
+        def write_batch(prefix):
+            self.store.put_many([(f"{prefix}-{i}", f"{prefix} concurrentmarker", "test")
+                                 for i in range(10)])
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            list(executor.map(write_batch, ("left", "right")))
+        self.store.enable_lexical_search()
+        self.assertEqual(20, len(self.store.search_lexical(["concurrentmarker"])))
+
     def test_batch_writes_preserve_order_and_versions(self):
         self.store.put("owner", "old", "config")
         records = self.store.put_many([

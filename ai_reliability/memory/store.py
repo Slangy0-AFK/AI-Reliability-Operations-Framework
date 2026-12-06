@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -281,6 +282,84 @@ class MemoryStore:
                    AND (m.expires_at IS NULL OR m.expires_at > ?)
                    ORDER BY m.created_at DESC LIMIT ?""",
                 (f"%{query}%", f"%{query}%", datetime.now(timezone.utc).isoformat(), limit),
+            ).fetchall()
+        results = []
+        for row in rows:
+            if self._checksum(row["value"]) != row["checksum"]:
+                raise IntegrityError(f"Memory {row['key']!r} version {row['version']} failed checksum validation")
+            results.append(MemoryRecord(
+                row["key"], row["value"], row["source"], row["kind"], row["version"],
+                datetime.fromisoformat(row["created_at"]),
+                datetime.fromisoformat(row["expires_at"]) if row["expires_at"] else None,
+            ))
+        return results
+
+    def enable_lexical_search(self, *, actor: Actor | None = None, approved: bool = False) -> None:
+        """Create or verify an opt-in SQLite FTS index maintained with memory writes."""
+        if self._authorize:
+            self._authorize("memory.write", actor, approved)
+        names = {
+            "memory_search_fts_v1", "memory_search_insert_v1",
+            "memory_search_delete_v1", "memory_search_update_v1",
+        }
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = {
+                row["name"] for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE name IN (?, ?, ?, ?)", tuple(sorted(names))
+                )
+            }
+            if existing and existing != names:
+                raise IntegrityError("memory lexical search index is incomplete")
+            if not existing:
+                db.execute(
+                    "CREATE VIRTUAL TABLE memory_search_fts_v1 USING "
+                    "fts5(value, content='memories', content_rowid='rowid')"
+                )
+                db.execute(
+                    "CREATE TRIGGER memory_search_insert_v1 AFTER INSERT ON memories BEGIN "
+                    "INSERT INTO memory_search_fts_v1(rowid, value) VALUES (new.rowid, new.value); END"
+                )
+                db.execute(
+                    "CREATE TRIGGER memory_search_delete_v1 AFTER DELETE ON memories BEGIN "
+                    "INSERT INTO memory_search_fts_v1(memory_search_fts_v1, rowid, value) "
+                    "VALUES ('delete', old.rowid, old.value); END"
+                )
+                db.execute(
+                    "CREATE TRIGGER memory_search_update_v1 AFTER UPDATE ON memories BEGIN "
+                    "INSERT INTO memory_search_fts_v1(memory_search_fts_v1, rowid, value) "
+                    "VALUES ('delete', old.rowid, old.value); "
+                    "INSERT INTO memory_search_fts_v1(rowid, value) VALUES (new.rowid, new.value); END"
+                )
+                db.execute("INSERT INTO memory_search_fts_v1(memory_search_fts_v1) VALUES ('rebuild')")
+            db.execute(
+                "INSERT INTO memory_search_fts_v1(memory_search_fts_v1, rank) "
+                "VALUES ('integrity-check', 1)"
+            )
+
+    def search_lexical(
+        self, terms: Sequence[str], *, limit: int = 20,
+        actor: Actor | None = None, approved: bool = False,
+    ) -> list[MemoryRecord]:
+        """Search current versions by literal terms using the explicitly enabled FTS index."""
+        self._check_read(actor, approved)
+        if (isinstance(terms, (str, bytes)) or not isinstance(terms, Sequence)
+                or not 1 <= len(terms) <= 16
+                or any(not isinstance(term, str) or re.fullmatch(r"[A-Za-z0-9]{1,128}", term) is None
+                       for term in terms)):
+            raise ValueError("terms must contain 1 to 16 ASCII alphanumeric words")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+            raise ValueError("limit must be an integer between 1 and 100")
+        expression = " OR ".join(f'"{term}"' for term in dict.fromkeys(term.lower() for term in terms))
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT m.* FROM memory_search_fts_v1
+                   JOIN memories m ON m.rowid = memory_search_fts_v1.rowid
+                   WHERE memory_search_fts_v1 MATCH ?
+                   AND m.version = (SELECT MAX(version) FROM memories WHERE key = m.key)
+                   AND (m.expires_at IS NULL OR m.expires_at > ?)
+                   ORDER BY bm25(memory_search_fts_v1), m.key LIMIT ?""",
+                (expression, datetime.now(timezone.utc).isoformat(), limit),
             ).fetchall()
         results = []
         for row in rows:

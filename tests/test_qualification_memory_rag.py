@@ -8,11 +8,28 @@ from unittest.mock import patch
 
 from ai_reliability.errors import IntegrityError, PermissionDenied
 from ai_reliability.memory import MemoryStore
-from qualification.framework_memory_rag import FrameworkMemoryRag, create_adapter
+from qualification.framework_memory_rag import FrameworkMemoryRag, FrameworkMemorySearchRag, create_adapter
 from qualification.pretrained_memory_rag import PretrainedMemoryRag, create_adapter as create_pretrained_adapter
+from qualification.supervised_small_model_probe import main as supervised_model_probe
 
 
 class FrameworkMemoryRagTests(unittest.TestCase):
+    def test_supervised_probe_stops_on_low_host_memory_and_preserves_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "evidence.json"
+            args = ["supervised_small_model_probe", "--kind", "zeta",
+                    "--recall-repository", directory, "--zeta-repository", directory,
+                    "--model-directory", directory, "--output", str(output)]
+            with patch("sys.argv", args), \
+                 patch("qualification.supervised_small_model_probe._read_kib", return_value=0), \
+                 patch("qualification.supervised_small_model_probe.subprocess.Popen") as launch:
+                with self.assertRaises(SystemExit):
+                    supervised_model_probe()
+                launch.assert_not_called()
+                self.assertIn('"execution_status": "BLOCKED"', output.read_text())
+                with self.assertRaises(FileExistsError):
+                    supervised_model_probe()
+
     def test_reads_latest_value_and_observes_deletion_and_corruption(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "memory.sqlite3"
@@ -55,6 +72,61 @@ class FrameworkMemoryRagTests(unittest.TestCase):
             model_adapter = PretrainedMemoryRag(adapter, object())
             with self.assertRaises(PermissionDenied):
                 model_adapter.retrieve("retrieve memory key")
+
+    def test_lexical_backend_retrieves_actual_current_facts_and_deletions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "memory.sqlite3"
+            store = MemoryStore(path, retention_days=None)
+            store.put("vault", "The amber vault contains cobalt marbles.", "test")
+            store.put("relay", "The copper relay connects the north station.", "test")
+            adapter = FrameworkMemorySearchRag(path)
+            self.assertIn("The amber vault contains cobalt marbles.",
+                          adapter.retrieve("What is inside the amber vault?"))
+            self.assertEqual(["The copper relay connects the north station."],
+                             adapter.retrieve("Where does the copper relay connect?"))
+            self.assertEqual([], adapter.retrieve("What happened to the zircon?"))
+            store.put("vault", "The amber vault contains silver marbles.", "test")
+            self.assertEqual([], adapter.retrieve("Find cobalt."))
+            store.delete("relay")
+            self.assertEqual([], adapter.retrieve("Find copper."))
+            adapter.store = MemoryStore(path, authorize=lambda *_: None, authorize_reads=True)
+            with self.assertRaises(PermissionDenied):
+                adapter.retrieve("Find silver.")
+            with self.assertRaises(ValueError):
+                FrameworkMemorySearchRag(path).retrieve("the and or")
+
+    def test_question_generation_receives_the_question_and_real_sources(self):
+        class Tokenizer:
+            eos_token_id = 0
+
+            def __init__(self):
+                self.messages = None
+
+            def apply_chat_template(self, messages, tokenize, add_generation_prompt):
+                self.messages = messages
+                return [1, 2]
+
+            def decode(self, tokens, skip_special_tokens):
+                return "generated"
+
+        class Runner:
+            tokenizer = Tokenizer()
+            max_tokens = 128
+
+            def generate_tokens(self, tokens, *, max_new_tokens, eos_token_id):
+                return {"token_ids": [1]}
+
+        adapter = PretrainedMemoryRag(object(), Runner(), answer_mode="question")
+        self.assertEqual("generated", adapter.generate(
+            "Which vault is linked to the relay?", ["The amber vault exists.", "The relay links the amber vault."]
+        ))
+        prompt = adapter.runner.tokenizer.messages[0]["content"]
+        self.assertIn("Question: Which vault is linked to the relay?", prompt)
+        self.assertIn("The amber vault exists.", prompt)
+        self.assertIn("The relay links the amber vault.", prompt)
+        self.assertEqual("generated", adapter.generate("Where is zircon?", []))
+        with self.assertRaisesRegex(ValueError, "answer_mode"):
+            PretrainedMemoryRag(object(), Runner(), answer_mode="invalid")
 
     def test_pretrained_generator_uses_model_tokens_and_enforces_context_limit(self):
         class Tokenizer:
@@ -109,13 +181,14 @@ class FrameworkMemoryRagTests(unittest.TestCase):
     def test_pretrained_configuration_is_checked_before_model_initialization(self):
         module = ModuleType("adapters.zeta_pretrained_runner")
         module.MODEL_ID, module.MODEL_REVISION = "test", "revision"
+        module.SMALL_MODEL_ID, module.SMALL_MODEL_REVISION = "small", "small-revision"
 
         class Runner:
             def __init__(self, path, **limits):
                 self.limits = limits
 
             def initialize(self, **kwargs):
-                pass
+                self.initialization = kwargs
 
         module.PretrainedZetaRunner = Runner
         env = {
@@ -135,10 +208,17 @@ class FrameworkMemoryRagTests(unittest.TestCase):
             self.assertEqual(adapter.runner.limits, {
                 "max_tokens": 200, "max_request_bytes": 1000, "max_attention_work": 2000,
             })
+            self.assertEqual(adapter.runner.initialization["model_id"], "test")
+            with patch.dict(os.environ, {"FRAMEWORK_RAG_MODEL_SIZE": "135m"}):
+                adapter = create_pretrained_adapter()
+                self.assertEqual(adapter.runner.initialization, {
+                    "model_id": "small", "revision": "small-revision", "precision": "float32",
+                })
             for name, value in (("FRAMEWORK_RAG_MAX_TOKENS", "8193"),
                                 ("FRAMEWORK_RAG_MAX_NEW_TOKENS", "200"),
                                 ("FRAMEWORK_RAG_MAX_REQUEST_BYTES", "536870913"),
-                                ("FRAMEWORK_RAG_MAX_ATTENTION_WORK", "-1")):
+                                ("FRAMEWORK_RAG_MAX_ATTENTION_WORK", "-1"),
+                                ("FRAMEWORK_RAG_MODEL_SIZE", "unknown")):
                 with self.subTest(name=name), patch.dict(os.environ, {name: value}), \
                      patch.object(module, "PretrainedZetaRunner", side_effect=AssertionError("loaded")):
                     with self.assertRaises(ValueError):

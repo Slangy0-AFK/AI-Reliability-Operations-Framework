@@ -41,6 +41,73 @@ and [successful-attempt evidence](../../qualification/evidence/pretrained-memory
 The independent 6- and 7-token pretrained reference-logit pilot is recorded
 [separately](../../qualification/evidence/pretrained-zeta-pilot.json).
 
+The test backend additionally supports `FRAMEWORK_RAG_RETRIEVAL_MODE=lexical`
+and `FRAMEWORK_RAG_MODEL_SIZE=135m`; defaults remain exact-key and 360M.
+Lexical search uses an opt-in SQLite FTS5 index over stored values, literal
+ASCII terms, OR matching and BM25 ranking. It is not semantic retrieval.
+The index is rebuilt on initial enablement, maintained transactionally by
+SQLite triggers, and checked for integrity on enablement. Searches return only
+latest, unexpired versions, verify record checksums and honor the store's
+optional per-instance read policy. The test service must use synthetic data;
+opening a database without a policy is not production authorization.
+
+The pinned 135M model revision
+`12fd25f77366fa6b3b4b768ec3050bf629380bac` and tokenizer passed a short
+[Zeta/reference check](../../qualification/evidence/small-pretrained-zeta-pilot.json).
+An authenticated actual RAG service with Framework memory and Recall returned
+two short original/updated facts exactly; an absent-fact request was held by
+the citation gate. All three versioned events and audit rows matched.
+[Model-backed evidence](../../qualification/evidence/small-model-lexical-rag-pilot.json)
+does not establish long-distance or semantic accuracy.
+
+A single matched-validation three-query comparison timed only the governed
+requests, excluding service/model startup and the intervening memory writes.
+Both paths performed live model execution and produced matching outcomes:
+the repeated-prefix baseline took 13.2857 s (0.2258 queries/s); live KV
+caching took 4.2624 s (0.7038 queries/s), a **3.12x** ratio. This is one
+non-isolated sample, not the requested full-system benchmark. See
+[baseline](../../qualification/evidence/small-model-lexical-rag-replay-equivalent-comparison.json)
+and [optimized](../../qualification/evidence/small-model-lexical-rag-cached-comparison.json).
+No response cache or recorded replay supplied the answers.
+
+DeepTrace was also run on the 135M pretrained runner. Raw and chat-format
+controls failed exact match; with a 32-token answer budget the model included
+the correct code in a sentence instead of the requested code-only answer and
+gave a false answer for an absent project. The paired retrievals are
+inconclusive because their positive control failed. See
+[raw](../../qualification/evidence/small-model-deeptrace-raw-pilot.json),
+[chat 12](../../qualification/evidence/small-model-deeptrace-chat12-pilot.json),
+and [chat 32](../../qualification/evidence/small-model-deeptrace-chat32-pilot.json).
+These are short tests, not 300K qualification results.
+
+The 135M probes used one CPU thread, a 2.3 GB per-process address-space cap,
+3 GiB startup headroom, a 2 GiB available-memory stop threshold and a sampled
+1,600 MiB process-tree RSS limit. The largest sampled tree RSS across the
+recorded probes was approximately 1.18 GB. These guards were specific to
+short disposable pilots; they do not prove capacity for the complete run.
+To reproduce with the clean pretrained environment, download the public
+snapshot as described below, substituting the 135M model ID and revision. With Linux
+`prlimit` installed and sufficient free host resources, run from this
+repository:
+
+```sh
+PYTHONPATH=. /path/to/venv/bin/python -m qualification.supervised_small_model_probe \
+  --kind rag --recall-repository /path/to/Recall \
+  --zeta-repository /path/to/zeta-scaling-toolkit \
+  --rag-repository /path/to/deterministic-rag \
+  --model-directory /path/to/135m/snapshot --decode-mode cached \
+  --output /path/to/new-evidence.json
+```
+
+Use `--decode-mode replay-equivalent` for the recomputed-prefix comparison,
+`--kind zeta` for the short independent logit check, or `--kind deeptrace
+--prompt-format chat --max-new-tokens 32` for the short DeepTrace controls.
+The output file must not already exist. An `execution_status` of `PASS`
+only means the process completed; inspect DeepTrace's individual correctness
+results. The RAG probe verifies its expected outcomes before exiting.
+Host monitoring is sampled; the OS address-space cap and the observer do not
+isolate other users or make long-running qualification safe.
+
 On the same shared host, two alternating samples per mode for one live
 synthetic fact gave a median 51.221 s with repeated-prefix decoding and
 2.366 s with cached decoding: **21.65x for this request only**. All four
