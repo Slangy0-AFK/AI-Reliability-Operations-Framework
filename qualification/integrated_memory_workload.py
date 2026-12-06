@@ -572,7 +572,9 @@ class IntegratedMemoryWorkload:
             return
         seen: set[int] = set()
         pending = []
-        for item in self.outbox.entries():
+        for index, item in enumerate(self.outbox.entries()):
+            if supervisor is not None and index % 1000 == 0:
+                supervisor.check()
             try:
                 details = json.loads(item["details"])
                 number = details["action_number"]
@@ -606,6 +608,32 @@ class IntegratedMemoryWorkload:
                 if supervisor is not None:
                     supervisor.check()
                 self.outbox.deliver(event_id, self.integration_audit)
+
+    def audit_receipt_commitment(self, completed: int, supervisor: StopCheck | None) -> dict[str, Any]:
+        """Bind every completed workload action to its authenticated MathMesh receipt."""
+        if self.outbox is None:
+            raise RuntimeError("integration audit is not configured")
+        self._deliver_completed_audits(completed, supervisor)
+        digest = hashlib.sha256()
+        count = previous = 0
+        for item in self.outbox.entries_by_receipt_sequence():
+            if supervisor is not None and count % 1000 == 0:
+                supervisor.check()
+            receipt = item["receipt"]
+            event = item["event"]
+            if (not isinstance(receipt, dict) or set(receipt) != {"event_id", "seq", "row_hash"}
+                    or receipt["event_id"] != event["event_id"] or type(receipt["seq"]) is not int
+                    or receipt["seq"] <= previous or not isinstance(receipt["row_hash"], str)
+                    or re.fullmatch(r"[0-9a-f]{64}", receipt["row_hash"]) is None):
+                raise RuntimeError("integration audit receipt is missing, duplicated or invalid")
+            digest.update((json.dumps(
+                [receipt["event_id"], receipt["seq"], receipt["row_hash"]], separators=(",", ":")
+            ) + "\n").encode())
+            previous = receipt["seq"]
+            count += 1
+        if count != completed:
+            raise RuntimeError("integration audit receipt count does not match completed actions")
+        return {"runId": self.run_id, "count": count, "sha256": digest.hexdigest()}
 
     def _checked_intent(
         self, action_number: int, request_id: str, *, require_wait: bool,

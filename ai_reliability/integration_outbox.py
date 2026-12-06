@@ -100,6 +100,16 @@ class IntegrationOutbox:
                 value, result = self._verified(event_id, (payload, receipt, tag))
                 yield {**value, "receipt": result}
 
+    def entries_by_receipt_sequence(self) -> Iterator[dict[str, Any]]:
+        """Read authenticated entries in receipt order for audit reconciliation."""
+        with closing(self._connect()) as db:
+            for event_id, payload, receipt, tag in db.execute(
+                "SELECT event_id, payload, receipt, tag FROM integration_outbox "
+                "ORDER BY json_extract(receipt, '$.seq'), event_id"
+            ):
+                value, result = self._verified(event_id, (payload, receipt, tag))
+                yield {**value, "receipt": result}
+
     def deliver(
         self, event_id: str, send: Callable[[Mapping[str, Any], str], dict[str, Any]],
     ) -> dict[str, Any]:

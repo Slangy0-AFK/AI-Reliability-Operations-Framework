@@ -128,6 +128,9 @@ class MathMeshIntegrationTests(unittest.TestCase):
                     result = IntegratedMemoryWorkload(Path(directory), "live-mathmesh", **options).run()
                     self.assertTrue(result["complete"])
                     self.assertEqual(result["completed_step"], 2)
+                    local = workload.audit_receipt_commitment(2, guard)
+                    remote = adapter.verify_full_audit(run_id="live-mathmesh")["response"]["integrationRun"]
+                    self.assertEqual(remote, local)
             headers = {"Authorization": f"Bearer {token}"}
             rows = _request(base + "/api/entities/AuditLog/filter", headers=headers,
                             data={"criteria": {"event_nonce": f"integration:{event['event_id']}"}})

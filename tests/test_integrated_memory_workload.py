@@ -465,7 +465,11 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
 
     def test_measurement_includes_full_audit_only_after_completion(self):
         workload = self.workload(checkpoint_authentication_key=b"k" * 32)
-        audit = Mock(return_value={"status": "PASS", "response": {"checked": 7}})
+        commitment = {"runId": "run-1", "count": 7, "sha256": "a" * 64}
+        workload.audit_receipt_commitment = Mock(return_value=commitment)
+        audit = Mock(return_value={"status": "PASS", "response": {
+            "checked": 7, "integrationRun": commitment,
+        }})
         with ResourceSupervisor([os.getpid()], disk_limits={self.root: 0},
                                 max_tree_rss_bytes=1024**3) as supervisor:
             partial = measured_workload(workload, supervisor, max_actions=3, full_audit=audit)
@@ -480,6 +484,7 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
 
     def test_measurement_records_audit_failure_as_exception(self):
         workload = self.workload(checkpoint_authentication_key=b"k" * 32)
+        workload.audit_receipt_commitment = Mock(return_value={})
         audit = Mock(side_effect=RuntimeError("audit failed"))
         with ResourceSupervisor([os.getpid()], disk_limits={self.root: 0},
                                 max_tree_rss_bytes=1024**3) as supervisor:
@@ -495,10 +500,22 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
 
     def test_measurement_rejects_complete_but_incomplete_mathmesh_ledger(self):
         workload = self.workload(checkpoint_authentication_key=b"k" * 32)
+        workload.audit_receipt_commitment = Mock(return_value={})
         audit = Mock(return_value={"status": "PASS", "response": {"checked": 6}})
         with ResourceSupervisor([os.getpid()], disk_limits={self.root: 0},
                                 max_tree_rss_bytes=1024**3) as supervisor:
             with self.assertRaisesRegex(RuntimeError, "fewer rows"):
+                measured_workload(workload, supervisor, max_actions=None, full_audit=audit)
+
+    def test_measurement_rejects_different_mathmesh_receipt_commitment(self):
+        workload = self.workload(checkpoint_authentication_key=b"k" * 32)
+        workload.audit_receipt_commitment = Mock(return_value={"runId": "run-1", "count": 7, "sha256": "a" * 64})
+        audit = Mock(return_value={"status": "PASS", "response": {
+            "checked": 7, "integrationRun": {"runId": "run-1", "count": 7, "sha256": "b" * 64},
+        }})
+        with ResourceSupervisor([os.getpid()], disk_limits={self.root: 0},
+                                max_tree_rss_bytes=1024**3) as supervisor:
+            with self.assertRaisesRegex(RuntimeError, "does not match"):
                 measured_workload(workload, supervisor, max_actions=None, full_audit=audit)
 
     def test_measurement_verifies_grounded_report_and_authenticates_its_digest(self):

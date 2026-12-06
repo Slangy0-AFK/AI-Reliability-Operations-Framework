@@ -92,9 +92,11 @@ def read_checkpoint_key(path: Path) -> bytes:
 
 
 def verify_full_audit(
-    result: dict, supervisor: ResourceSupervisor, full_audit: Callable[[], dict],
+    workload: IntegratedMemoryWorkload, result: dict,
+    supervisor: ResourceSupervisor, full_audit: Callable[[], dict],
 ) -> dict:
     supervisor.check()
+    commitment = workload.audit_receipt_commitment(result["completed_step"], supervisor)
     audit = full_audit()
     response = audit.get("response") if isinstance(audit, dict) else None
     if (not isinstance(audit, dict) or audit.get("status") != "PASS" or not isinstance(response, dict)
@@ -102,6 +104,8 @@ def verify_full_audit(
         raise RuntimeError("MathMesh full audit result is invalid")
     if response["checked"] < result["completed_step"]:
         raise RuntimeError("MathMesh full audit has fewer rows than completed workload actions")
+    if response.get("integrationRun") != commitment:
+        raise RuntimeError("MathMesh audit does not match the authenticated workload receipts")
     supervisor.check()
     return audit
 
@@ -140,7 +144,7 @@ def measured_workload(
             result["grounded_retrieval_report"] = report
             supervisor.check()
         if full_audit is not None and result["complete"]:
-            audit_result = verify_full_audit(result, supervisor, full_audit)
+            audit_result = verify_full_audit(workload, result, supervisor, full_audit)
             result["mathmesh_full_audit"] = audit_result
         returned = True
     finally:
@@ -365,12 +369,16 @@ def main() -> None:
         elif args.retrieval_report:
             result = workload.retrieval_report()
         else:
-            full_audit = mathmesh.verify_full_audit if args.verify_mathmesh_full_chain and mathmesh else None
+            full_audit = None
+            if args.verify_mathmesh_full_chain:
+                if mathmesh is None:
+                    raise RuntimeError("MathMesh full audit is not configured")
+                full_audit = lambda: mathmesh.verify_full_audit(run_id=workload.run_id)
             result = (measured_workload(workload, supervisor, max_actions=args.max_actions, full_audit=full_audit,
                                         verify_grounded=args.verify_grounded_results)
                       if args.measure_run else workload.run(max_actions=args.max_actions, supervisor=supervisor))
             if not args.measure_run and full_audit is not None and result["complete"]:
-                result["mathmesh_full_audit"] = verify_full_audit(result, supervisor, full_audit)
+                result["mathmesh_full_audit"] = verify_full_audit(workload, result, supervisor, full_audit)
         if advice is not None:
             result["stability_preflight"] = advice
         print(json.dumps(result, indent=2))

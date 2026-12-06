@@ -273,12 +273,12 @@ revision exposing `verify_full_audit`, `--verify-mathmesh-full-chain` checks the
 complete MathMesh ledger after a completed workload. When combined with
 `--measure-run`, the scan is included in segment wall time and its response is
 authenticated in the segment checkpoint. A chain with fewer rows than
-completed workload actions is rejected; a sufficient count alone does not
-prove that every workload receipt is present. The scan is not run for a partial
+completed workload actions is rejected. The runner also compares the signed
+local outbox's ordered event-ID, sequence and row-hash commitment with the
+matching run's records in the MathMesh snapshot. The scan is not run for a partial
 segment, may take substantial time and cannot be cancelled by the cooperative
 guard during an in-flight HTTP call. It does not independently anchor the
-ledger or prove each local receipt remains present after a whole-snapshot
-rollback.
+ledger against restoring an older valid snapshot of both stores.
 
 `--stability-repository /path/to/System-Stability-Toolkit` with
 `--checkpoint-key-file` runs the real toolkit's workload advisory at each
