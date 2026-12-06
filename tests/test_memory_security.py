@@ -4,7 +4,9 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from ai_reliability.config import FrameworkConfig
 from ai_reliability.errors import ApprovalRequired, IntegrityError, PermissionDenied
+from ai_reliability.framework import ReliabilityFramework
 from ai_reliability.memory import MemoryStore
 from ai_reliability.models import Actor
 from ai_reliability.security import PolicyEngine, classify_input
@@ -32,6 +34,87 @@ class MemorySecurityTests(unittest.TestCase):
         self.assertEqual(["owner"], [record.key for record in self.store.search("team-b")])
         self.assertEqual(1.0, self.store.evaluate_retrieval({"owner"}, ["owner"])["recall"])
         self.assertEqual(["turn"], MemoryStore.context_drift({"turn": 3}, {"turn": 4})["changed_keys"])
+
+    def test_opt_in_read_authorization_covers_all_read_paths(self):
+        self.store.put("owner", "team-a", "config")
+        self.store.put("owner", "team-b", "review")
+        self.store.save_session("session", {"secret": 1})
+        self.store.checkpoint("checkpoint", {"secret": 2})
+        actor = Actor("reader")
+        policy = PolicyEngine(frozenset({"memory.read"}), frozenset({"memory.read"}))
+        protected = MemoryStore(
+            self.path, authorize=lambda action, actor, approved: policy.authorize(actor, action, approved=approved),
+            authorize_reads=True,
+        )
+        reads = [
+            lambda **kw: protected.get("owner", **kw),
+            lambda **kw: protected.versions("owner", **kw),
+            lambda **kw: protected.conflicts("owner", **kw),
+            lambda **kw: protected.consistency_measurement("owner", **kw),
+            lambda **kw: protected.resource_measurement("owner", **kw),
+            lambda **kw: protected.search("team", **kw),
+            lambda **kw: protected.load_session("session", **kw),
+            lambda **kw: protected.restore("checkpoint", **kw),
+        ]
+        for read in reads:
+            with self.subTest(read=read):
+                with self.assertRaises(PermissionDenied):
+                    read()
+                with self.assertRaises(ApprovalRequired):
+                    read(actor=actor)
+                self.assertIsNotNone(read(actor=actor, approved=True))
+        self.assertEqual("team-b", protected.get("owner", actor=actor, approved=True).value)
+        with self.assertRaises(PermissionDenied):
+            protected.get("missing")
+        self.assertIsNone(protected.get("missing", actor=actor, approved=True))
+        self.assertEqual({"secret": 1}, protected.load_session("session", actor=actor, approved=True))
+
+    def test_read_authorization_configuration_fails_closed(self):
+        with self.assertRaises(ValueError):
+            MemoryStore(self.path, authorize_reads=True)
+        with self.assertRaises(ValueError):
+            self.store.enable_read_authorization()
+        actor = Actor("reader")
+        for result in (False, True):
+            protected = MemoryStore(self.path, authorize=lambda *_: result, authorize_reads=True)
+            with self.assertRaises(PermissionDenied):
+                protected.get("missing", actor=actor)
+        protected = MemoryStore(self.path, authorize=lambda *_: None)
+        protected.enable_read_authorization()
+        with self.assertRaises(PermissionDenied):
+            protected.get("missing", actor=Actor(""))
+        self.assertIsNone(protected.get("missing", actor=actor))
+        denied = PolicyEngine(frozenset())
+        protected = MemoryStore(
+            self.path, authorize=lambda action, actor, approved: denied.authorize(actor, action, approved=approved),
+            authorize_reads=True,
+        )
+        with self.assertRaises(PermissionDenied):
+            protected.get("missing", actor=actor)
+
+    def test_existing_write_authorizer_does_not_change_default_reads(self):
+        self.store.put("key", "value", "test")
+        calls = []
+        protected = MemoryStore(self.path, authorize=lambda *args: calls.append(args))
+        self.assertEqual("value", protected.get("key").value)
+        self.assertEqual([], calls)
+        protected.enable_read_authorization()
+        actor = Actor("reader")
+        self.assertEqual("value", protected.get("key", actor=actor).value)
+        self.assertEqual([("memory.read", actor, False)], calls)
+
+    def test_framework_memory_can_enable_policy_reads(self):
+        framework = ReliabilityFramework(FrameworkConfig(
+            data_dir=self.path.parent / "framework",
+            allowed_tools=frozenset({"memory.write", "memory.read"}),
+        ))
+        actor = Actor("reader")
+        framework.memory.put("key", "value", "test", actor=actor)
+        self.assertEqual("value", framework.memory.get("key").value)
+        framework.memory.enable_read_authorization()
+        with self.assertRaises(PermissionDenied):
+            framework.memory.get("key")
+        self.assertEqual("value", framework.memory.get("key", actor=actor).value)
 
     def test_corrupted_memory_and_checkpoint_fail_closed(self):
         self.store.put("answer", "original", "test")

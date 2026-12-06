@@ -7,14 +7,25 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from ..errors import IntegrityError
+from ..errors import IntegrityError, PermissionDenied
 from ..db import connect
 from ..mathematics import Measurement, changed_fraction, retrieval_metrics, serialized_size
 from ..models import Actor, MemoryRecord, to_jsonable
 
 
 class MemoryStore:
-    """SQLite-backed versioned memory with checksummed records."""
+    """SQLite-backed versioned memory with checksummed records.
+
+    Reads remain unrestricted by default. To enforce policy per store instance,
+    pass ``authorize_reads=True`` and an ``authorize`` callback, or call
+    ``enable_read_authorization()`` on an existing store with a callback.
+    The callback must return None on success and raise on denial; read callers
+    must supply an Actor. For example, a framework's existing store can enable
+    this before exposure, then callers use ``get(key, actor=actor)``. Configure
+    its policy to allow ``memory.read`` and authenticate actors at the boundary.
+    This is not authentication or protection against direct database access,
+    another unprotected store instance, or caller-forged identities/approval.
+    """
 
     def __init__(
         self,
@@ -22,13 +33,19 @@ class MemoryStore:
         retention_days: int | None = 90,
         *,
         authorize: Callable[[str, Actor | None, bool], None] | None = None,
+        authorize_reads: bool = False,
     ) -> None:
+        if not isinstance(authorize_reads, bool):
+            raise ValueError("authorize_reads must be a bool")
+        if authorize_reads and not callable(authorize):
+            raise ValueError("read authorization requires an authorize callback")
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if retention_days is not None and retention_days < 0:
             raise ValueError("retention_days must be non-negative or None")
         self.retention_days = retention_days
         self._authorize = authorize
+        self._authorize_reads = authorize_reads
         with self._connect() as db:
             db.execute(
                 """CREATE TABLE IF NOT EXISTS memories (
@@ -50,6 +67,20 @@ class MemoryStore:
             columns = {row["name"] for row in db.execute("PRAGMA table_info(sessions)")}
             if "checksum" not in columns:
                 db.execute("ALTER TABLE sessions ADD COLUMN checksum TEXT NOT NULL DEFAULT ''")
+
+    def enable_read_authorization(self) -> None:
+        """Enable read checks before making this instance available to callers."""
+        if not callable(self._authorize):
+            raise ValueError("read authorization requires an authorize callback")
+        self._authorize_reads = True
+
+    def _check_read(self, actor: Actor | None, approved: bool) -> None:
+        if not self._authorize_reads:
+            return
+        if not isinstance(actor, Actor) or not isinstance(actor.actor_id, str) or not actor.actor_id.strip():
+            raise PermissionDenied("Actor identity is required for memory reads")
+        if not callable(self._authorize) or self._authorize("memory.read", actor, approved) is not None:
+            raise PermissionDenied("Memory read authorization failed")
 
     def _connect(self) -> sqlite3.Connection:
         db = connect(self.path)
@@ -183,7 +214,8 @@ class MemoryStore:
                 )
         return results
 
-    def get(self, key: str) -> MemoryRecord | None:
+    def get(self, key: str, *, actor: Actor | None = None, approved: bool = False) -> MemoryRecord | None:
+        self._check_read(actor, approved)
         with self._connect() as db:
             row = db.execute(
                 "SELECT * FROM memories WHERE key = ? ORDER BY version DESC LIMIT 1", (key,)
@@ -200,7 +232,8 @@ class MemoryStore:
             datetime.fromisoformat(row["expires_at"]) if row["expires_at"] else None,
         )
 
-    def versions(self, key: str) -> list[MemoryRecord]:
+    def versions(self, key: str, *, actor: Actor | None = None, approved: bool = False) -> list[MemoryRecord]:
+        self._check_read(actor, approved)
         with self._connect() as db:
             rows = db.execute("SELECT * FROM memories WHERE key = ? ORDER BY version", (key,)).fetchall()
         records = []
@@ -214,12 +247,14 @@ class MemoryStore:
             ))
         return records
 
-    def conflicts(self, key: str) -> bool:
-        values = {record.value for record in self.versions(key)}
+    def conflicts(self, key: str, *, actor: Actor | None = None, approved: bool = False) -> bool:
+        values = {record.value for record in self.versions(key, actor=actor, approved=approved)}
         return len(values) > 1
 
-    def consistency_measurement(self, key: str) -> Measurement | None:
-        records = self.versions(key)
+    def consistency_measurement(
+        self, key: str, *, actor: Actor | None = None, approved: bool = False,
+    ) -> Measurement | None:
+        records = self.versions(key, actor=actor, approved=approved)
         if not records:
             return None
         counts = Counter(record.value for record in records)
@@ -231,7 +266,10 @@ class MemoryStore:
             sample_size=len(records),
         )
 
-    def search(self, query: str, *, limit: int = 20) -> list[MemoryRecord]:
+    def search(
+        self, query: str, *, limit: int = 20, actor: Actor | None = None, approved: bool = False,
+    ) -> list[MemoryRecord]:
+        self._check_read(actor, approved)
         if limit < 1:
             raise ValueError("limit must be positive")
         with self._connect() as db:
@@ -270,7 +308,10 @@ class MemoryStore:
                  self._checksum(json.dumps(state, sort_keys=True))),
             )
 
-    def load_session(self, session_id: str) -> dict[str, Any] | None:
+    def load_session(
+        self, session_id: str, *, actor: Actor | None = None, approved: bool = False,
+    ) -> dict[str, Any] | None:
+        self._check_read(actor, approved)
         with self._connect() as db:
             row = db.execute("SELECT payload, checksum FROM sessions WHERE session_id=?", (session_id,)).fetchone()
         if row is None:
@@ -303,8 +344,10 @@ class MemoryStore:
     def evaluate_retrieval(relevant_keys: set[str], retrieved: list[str]) -> dict[str, float | None]:
         return retrieval_metrics(relevant_keys, retrieved)
 
-    def resource_measurement(self, key: str) -> Measurement | None:
-        records = self.versions(key)
+    def resource_measurement(
+        self, key: str, *, actor: Actor | None = None, approved: bool = False,
+    ) -> Measurement | None:
+        records = self.versions(key, actor=actor, approved=approved)
         if not records:
             return None
         size = serialized_size(to_jsonable(records))
@@ -328,7 +371,8 @@ class MemoryStore:
                 (name, payload, self._checksum(payload), datetime.now(timezone.utc).isoformat()),
             )
 
-    def restore(self, name: str) -> dict[str, Any] | None:
+    def restore(self, name: str, *, actor: Actor | None = None, approved: bool = False) -> dict[str, Any] | None:
+        self._check_read(actor, approved)
         with self._connect() as db:
             row = db.execute("SELECT payload, checksum FROM checkpoints WHERE name = ?", (name,)).fetchone()
         if row is None:

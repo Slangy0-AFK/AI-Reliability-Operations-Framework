@@ -38,7 +38,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("rag-repository", "recall-repository", "zeta-repository", "model-directory"):
         parser.add_argument(f"--{name}", type=Path, required=True)
-    parser.add_argument("--decode-mode", choices=("cached", "replay"), default="cached")
+    parser.add_argument("--decode-mode", choices=("cached", "replay", "replay-equivalent"), default="cached")
     args = parser.parse_args()
     limiter = shutil.which("prlimit")
     if limiter is None:

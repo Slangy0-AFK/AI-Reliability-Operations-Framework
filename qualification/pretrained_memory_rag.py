@@ -15,8 +15,8 @@ class PretrainedMemoryRag:
                  decode_mode: str = "cached") -> None:
         if isinstance(max_new_tokens, bool) or not isinstance(max_new_tokens, int) or not 1 <= max_new_tokens <= 16:
             raise ValueError("max_new_tokens must be between 1 and 16")
-        if decode_mode not in {"cached", "replay"}:
-            raise ValueError("decode_mode must be cached or replay")
+        if decode_mode not in {"cached", "replay", "replay-equivalent"}:
+            raise ValueError("decode_mode must be cached, replay, or replay-equivalent")
         self.memory, self.runner, self.max_new_tokens = memory, runner, max_new_tokens
         self.decode_mode = decode_mode
         self._lock = Lock()
@@ -40,7 +40,12 @@ class PretrainedMemoryRag:
         )
         if len(tokens) + self.max_new_tokens > self.runner.max_tokens:
             raise ValueError("stored fact exceeds bounded model pilot context")
-        decode = self.runner.generate_tokens if self.decode_mode == "cached" else self.runner.generate_tokens_replay
+        if self.decode_mode == "cached":
+            decode = self.runner.generate_tokens
+        elif self.decode_mode == "replay":
+            decode = self.runner.generate_tokens_replay
+        else:
+            decode = self.runner.generate_tokens_replay_equivalent
         output = decode(
             tokens, max_new_tokens=self.max_new_tokens, eos_token_id=tokenizer.eos_token_id
         )
@@ -61,8 +66,8 @@ def create_adapter() -> PretrainedMemoryRag:
     if not memory_path or not model_path:
         raise ValueError("FRAMEWORK_MEMORY_RAG_PATH and FRAMEWORK_RAG_MODEL_DIRECTORY are required")
     decode_mode = os.environ.get("FRAMEWORK_RAG_DECODE_MODE", "cached")
-    if decode_mode not in {"cached", "replay"}:
-        raise ValueError("decode_mode must be cached or replay")
+    if decode_mode not in {"cached", "replay", "replay-equivalent"}:
+        raise ValueError("decode_mode must be cached, replay, or replay-equivalent")
     from adapters.zeta_pretrained_runner import MODEL_ID, MODEL_REVISION, PretrainedZetaRunner
 
     memory = FrameworkMemoryRag(Path(memory_path))

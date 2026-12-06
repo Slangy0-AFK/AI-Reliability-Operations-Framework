@@ -1,4 +1,5 @@
 import os
+import json
 import sqlite3
 import subprocess
 import sys
@@ -50,6 +51,21 @@ class QualificationJournalTests(unittest.TestCase):
         self.assertIn('"status":"FAIL"', payload)
         self.assertIn('"error_type":"RuntimeError"', payload)
         self.assertNotIn("sensitive_value_marker", payload)
+
+    def test_resource_samples_are_persisted_and_sampler_failure_is_recorded(self):
+        journal = QualificationJournal(self.path, "run-1", {})
+        journal.run_step(1, "framework", "memory", "write", {}, lambda: 1,
+                         resource_sampler=lambda: {"tree_rss_bytes": 123})
+        with sqlite3.connect(self.path) as db:
+            payload = json.loads(db.execute("SELECT payload FROM qualification_actions WHERE step=1").fetchone()[0])
+        self.assertEqual(payload["resources"]["sampled_process_tree"]["tree_rss_bytes"], 123)
+        with self.assertRaises(TypeError):
+            journal.run_step(2, "framework", "memory", "write", {}, lambda: 2,
+                             resource_sampler=lambda: ["invalid"])
+        self.assertEqual(journal.verify()["completed_step"], 2)
+        with sqlite3.connect(self.path) as db:
+            payload = json.loads(db.execute("SELECT payload FROM qualification_actions WHERE step=2").fetchone()[0])
+        self.assertEqual(payload["status"], "FAIL")
 
     def test_corruption_and_disk_guard_fail_closed(self):
         journal = QualificationJournal(self.path, "run-1", {})

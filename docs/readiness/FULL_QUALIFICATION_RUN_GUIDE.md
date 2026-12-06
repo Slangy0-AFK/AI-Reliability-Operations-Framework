@@ -7,6 +7,8 @@ reuse production credentials or overwrite prior results.
 
 For the later pretrained combined pilot, its locked setup, resource guard and
 reproduction command, see [memory integration status](MEMORY_INTEGRATION_STATUS.md).
+For the later resumable exact-key memory/RAG pilot and its safety limitations,
+see [integrated memory workload](INTEGRATED_MEMORY_WORKLOAD.md).
 
 ## Repositories and isolated dependencies
 

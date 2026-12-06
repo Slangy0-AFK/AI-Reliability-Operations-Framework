@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from ai_reliability.errors import IntegrityError
+from ai_reliability.errors import IntegrityError, PermissionDenied
 from ai_reliability.memory import MemoryStore
 from qualification.framework_memory_rag import FrameworkMemoryRag, create_adapter
 from qualification.pretrained_memory_rag import PretrainedMemoryRag
@@ -43,6 +43,18 @@ class FrameworkMemoryRagTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             FrameworkMemoryRag(Path("/nonexistent/framework-memory-test.sqlite3"))
 
+    def test_test_only_rag_cannot_read_a_protected_store_without_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "memory.sqlite3"
+            MemoryStore(path).put("key", "secret", "test")
+            adapter = FrameworkMemoryRag(path)
+            adapter.store = MemoryStore(path, authorize=lambda *_: None, authorize_reads=True)
+            with self.assertRaises(PermissionDenied):
+                adapter.retrieve("retrieve memory key")
+            model_adapter = PretrainedMemoryRag(adapter, object())
+            with self.assertRaises(PermissionDenied):
+                model_adapter.retrieve("retrieve memory key")
+
     def test_pretrained_generator_uses_model_tokens_and_enforces_context_limit(self):
         class Tokenizer:
             eos_token_id = 0
@@ -68,6 +80,10 @@ class FrameworkMemoryRagTests(unittest.TestCase):
                 self.calls.append(tokens)
                 return {"token_ids": [6]}
 
+            def generate_tokens_replay_equivalent(self, tokens, *, max_new_tokens, eos_token_id):
+                self.calls.append(tokens)
+                return {"token_ids": [7]}
+
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "memory.sqlite3"
             MemoryStore(path).put("key", "stored fact", "test")
@@ -78,6 +94,9 @@ class FrameworkMemoryRagTests(unittest.TestCase):
             replay = PretrainedMemoryRag(FrameworkMemoryRag(path), runner, max_new_tokens=2,
                                          decode_mode="replay")
             self.assertEqual("6", replay.generate("retrieve memory key", ["stored fact"]))
+            equivalent = PretrainedMemoryRag(FrameworkMemoryRag(path), runner, max_new_tokens=2,
+                                             decode_mode="replay-equivalent")
+            self.assertEqual("7", equivalent.generate("retrieve memory key", ["stored fact"]))
             with self.assertRaisesRegex(ValueError, "decode_mode"):
                 PretrainedMemoryRag(FrameworkMemoryRag(path), runner, decode_mode="invalid")
             runner.max_tokens = 3

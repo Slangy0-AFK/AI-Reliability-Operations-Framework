@@ -111,6 +111,7 @@ class QualificationJournal:
     def run_step(
         self, step: int, repository: str, component: str, action: str,
         inputs: Any, operation: Callable[[], T], *, integration: str | None = None,
+        resource_sampler: Callable[[], dict[str, Any]] | None = None,
     ) -> T:
         """Execute one sequential operation and atomically record its outcome."""
         if isinstance(step, bool) or not isinstance(step, int) or step < 1:
@@ -137,12 +138,19 @@ class QualificationJournal:
             cpu_start = time.process_time()
             failure: Exception | None = None
             result: T | None = None
+            observed_resources = None
             try:
                 result = operation()
                 output_id = _digest(result)
+                if resource_sampler is not None:
+                    observed_resources = resource_sampler()
+                    if not isinstance(observed_resources, dict):
+                        raise TypeError("resource sampler must return a dictionary")
+                    _encoded(observed_resources)
             except Exception as error:
                 failure = error
                 output_id = None
+                observed_resources = None
             duration = time.perf_counter() - start
             cpu_seconds = time.process_time() - cpu_start
             if not math.isfinite(duration) or not math.isfinite(cpu_seconds):
@@ -158,6 +166,7 @@ class QualificationJournal:
                     "process_cpu_seconds": cpu_seconds,
                     "process_peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                     "disk_free_bytes": shutil.disk_usage(self.path.parent).free,
+                    **({"sampled_process_tree": observed_resources} if observed_resources is not None else {}),
                 },
             })
             row_hash = hashlib.sha256((previous + payload).encode("utf-8")).hexdigest()

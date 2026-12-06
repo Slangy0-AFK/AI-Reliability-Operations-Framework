@@ -73,6 +73,14 @@ Loopback is not a security boundary on a shared host. Use this backend only
 with disposable synthetic data; never expose it to sensitive data or use it
 as production authorization.
 
+**Later security update:** the RAG development branch adds optional per-agent
+bearer authentication, and framework memory instances can opt into read
+policy checks. The authenticated extractive workload pilot rejects missing and
+incorrect credentials and resumes after a service restart. Both protections
+are optional; separate SQLite access, transport security and identity
+propagation still require a trusted deployment boundary. The original
+pretrained pilot above used the earlier unauthenticated service.
+
 ## Verified live path
 
 On 2026-12-06 the disposable actual RAG service, framework SQLite memory and

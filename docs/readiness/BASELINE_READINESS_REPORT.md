@@ -1,5 +1,11 @@
 # Baseline readiness
 
+**Later update:** the pinned Zeta runner now has a repeated-prefix baseline
+that performs the same one final independent-reference validation as cached
+generation. Small-model correctness tests pass, but the live pretrained
+comparison could not run when available host memory was below the 4 GiB
+preflight guard. The full-system baseline remains unestablished.
+
 The new `compare_equivalent` helper tests matching outputs before timing,
 alternates order, deep-copies identical inputs for both paths and stores
 individual wall/process-CPU samples plus the median-time ratio

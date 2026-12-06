@@ -1,0 +1,16 @@
+{
+  "date_utc": "2026-12-06",
+  "status": "PASS",
+  "backend": "test-only extractive; actual RAG service and Recall adapter",
+  "memory_steps": 5,
+  "memory_record_writes": 10,
+  "audited_retrievals": 2,
+  "journal_actions": 7,
+  "checkpoint_resume": true,
+  "service_failure_detected_and_restarted": true,
+  "missing_and_invalid_bearer_status": 401,
+  "sampled_process_tree_actions": 7,
+  "head_hash": "90c13d1a58836fe0a029a05508c490f818894537f2178970f2d96b12b5963344",
+  "pretrained_rehearsal": "BLOCKED: available host RAM below the 4294967296-byte preflight minimum",
+  "limitations": "Synthetic exact-key external memory; no token-distance, semantic, full ecosystem, 300K, or speed qualification."
+}

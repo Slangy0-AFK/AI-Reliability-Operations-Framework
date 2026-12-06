@@ -1,5 +1,13 @@
 # Dependency installation
 
+**Later update:** a separate Python 3.12 environment was clean-installed using
+`qualification/setup_pretrained.sh`, passed `pip check`, and ran the bounded
+combined pretrained probe. The authenticated extractive resume pilot used the
+local RAG and Recall commits documented in
+[integrated memory workload](INTEGRATED_MEMORY_WORKLOAD.md). This does not
+reconcile the historical revisions described below or install every optional
+provider stack.
+
 The clean Python 3.12.3 isolated HTTP environment used
 [`requirements-rag-lock.txt`](../../qualification/requirements-rag-lock.txt)
 including FastAPI 0.115.6, Pydantic 2.10.6, uvicorn 0.34.0 and pytest 9.2.0.

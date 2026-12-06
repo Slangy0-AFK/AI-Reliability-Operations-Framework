@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Run a bounded synthetic workload against an already-running local RAG service."""
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.error import HTTPError, URLError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from ai_reliability.resource_supervisor import ResourceSupervisor
+from qualification.integrated_memory_workload import IntegratedMemoryWorkload, SQLiteRagAudit
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--test-only", action="store_true", required=True)
+    parser.add_argument("--state-dir", type=Path, required=True)
+    parser.add_argument("--rag-audit-db", type=Path, required=True)
+    parser.add_argument("--recall-repository", type=Path, required=True)
+    parser.add_argument("--rag-url", required=True)
+    parser.add_argument("--service-pid", type=int, required=True)
+    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--agent-id", required=True)
+    parser.add_argument("--agent-token-env", default="RECALL_RAG_AGENT_TOKEN")
+    parser.add_argument("--steps", type=int, required=True)
+    parser.add_argument("--retrieval-interval", type=int, required=True)
+    parser.add_argument("--distance-steps", type=int, required=True)
+    parser.add_argument("--max-actions", type=int)
+    parser.add_argument("--loop-wait-timeout-seconds", type=float, default=330)
+    parser.add_argument("--min-free-bytes", type=int, default=2 * 1024**3)
+    parser.add_argument("--min-available-memory-bytes", type=int, default=4 * 1024**3)
+    parser.add_argument("--max-tree-rss-bytes", type=int, required=True)
+    args = parser.parse_args()
+    url = urlsplit(args.rag_url)
+    if (url.scheme != "http" or url.hostname != "127.0.0.1" or not url.port
+            or url.username is not None or url.password is not None
+            or url.path not in ("", "/") or url.query or url.fragment):
+        raise ValueError("the synthetic test service must use a loopback HTTP URL with a port")
+    recall = args.recall_repository.resolve(strict=True)
+    sys.path.insert(0, str(recall))
+    from adapters.rag_adapter import DeterministicRAGAdapter
+
+    token = os.environ.get(args.agent_token_env)
+    if not token:
+        raise RuntimeError(f"agent credential environment variable {args.agent_token_env!r} is required")
+    adapter = DeterministicRAGAdapter(args.rag_url, bearer_token=token)
+    if os.environ.get("RECALL_ALLOW_RAG_GOVERN") != "1":
+        raise RuntimeError("RECALL_ALLOW_RAG_GOVERN=1 is required for governed service writes")
+    args.state_dir.mkdir(parents=True, exist_ok=True)
+    audit = SQLiteRagAudit(args.rag_audit_db)
+    workload = IntegratedMemoryWorkload(
+        args.state_dir, args.run_id, steps=args.steps, retrieval_interval=args.retrieval_interval,
+        distance_steps=args.distance_steps, agent_id=args.agent_id,
+        service_identity=f"{args.rag_url.rstrip('/')}|{audit.path}", retriever=adapter, audit=audit,
+        min_free_bytes=args.min_free_bytes, loop_wait_timeout_seconds=args.loop_wait_timeout_seconds,
+    )
+    with ResourceSupervisor(
+        [os.getpid(), args.service_pid], disk_limits={args.state_dir: args.min_free_bytes,
+                                                       audit.path: args.min_free_bytes},
+        min_available_memory_bytes=args.min_available_memory_bytes,
+        max_tree_rss_bytes=args.max_tree_rss_bytes,
+    ) as supervisor:
+        adapter.health()
+        if adapter.readiness()["status"] != "PASS":
+            raise RuntimeError("RAG service is not ready")
+        unauthorized = Request(
+            args.rag_url.rstrip("/") + "/govern",
+            data=json.dumps({"agent_id": "qualification-auth-probe",
+                             "query": "retrieve memory authorization-probe"}).encode(),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        try:
+            with build_opener(_NoRedirect()).open(unauthorized, timeout=5):
+                raise RuntimeError("RAG service did not require agent authentication")
+        except HTTPError as error:
+            if error.code != 401:
+                raise RuntimeError(f"RAG authentication probe returned HTTP {error.code}, expected 401") from error
+        except (URLError, TimeoutError) as error:
+            raise RuntimeError("RAG authentication probe failed") from error
+        print(json.dumps(workload.run(max_actions=args.max_actions, supervisor=supervisor), indent=2))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,292 @@
+"""Bounded, resumable synthetic memory workload using a real Recall RAG adapter."""
+
+import hashlib
+import json
+import math
+import sqlite3
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Protocol
+
+from ai_reliability.memory import MemoryStore
+from ai_reliability.qualification_journal import QualificationJournal
+from ai_reliability.resource_supervisor import ResourceSample
+
+
+class GovernedRetrieval(Protocol):
+    def govern_query(
+        self, agent_id: str, query: str, experiment_id: str, *,
+        include_answer: bool = False, timeout_seconds: float = 30.0,
+    ) -> dict[str, Any]: ...
+
+
+class RagAudit(Protocol):
+    def verify_release(self, request_id: str, agent_id: str, answer: str) -> None: ...
+
+    def wait_for_capacity(self, agent_id: str, timeout_seconds: float, supervisor: "StopCheck | None") -> None: ...
+
+
+class StopCheck(Protocol):
+    def check(self) -> None: ...
+
+    @property
+    def latest_sample(self) -> ResourceSample | None: ...
+
+
+class SQLiteRagAudit:
+    """Verify an actual local RAG audit row through a read-only connection."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path).resolve(strict=True)
+
+    def verify_release(self, request_id: str, agent_id: str, answer: str) -> None:
+        with sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True) as db:
+            rows = db.execute(
+                "SELECT agent_id, decision, payload FROM log WHERE request_id=?", (request_id,)
+            ).fetchall()
+        if (len(rows) != 1 or rows[0][0] != agent_id or rows[0][1] != "release"
+                or json.loads(rows[0][2]).get("answer") != answer):
+            raise RuntimeError("RAG audit does not contain exactly one matching release")
+
+    def wait_for_capacity(
+        self, agent_id: str, timeout_seconds: float, supervisor: StopCheck | None,
+    ) -> None:
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            if supervisor is not None:
+                supervisor.check()
+            now = time.time()
+            with sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True) as db:
+                count, oldest = db.execute(
+                    "SELECT count(*), min(created_at) FROM loops WHERE agent_id=? AND created_at>=?",
+                    (agent_id, now - 300),
+                ).fetchone()
+            if count < 3:
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("RAG loop-gate capacity did not become available")
+            time.sleep(min(1.0, remaining, max(0.01, oldest + 300 - now + 0.01)))
+
+
+class IntegratedMemoryWorkload:
+    """Journal real memory writes and governed exact-key retrievals.
+
+    Only synthetic data may be used. An interrupted remote request requires
+    reconciliation; unlike memory writes, the remote effects are not atomic.
+    """
+
+    def __init__(
+        self, directory: Path, run_id: str, *, steps: int, retrieval_interval: int,
+        distance_steps: int, agent_id: str, service_identity: str,
+        retriever: GovernedRetrieval, audit: RagAudit, min_free_bytes: int = 0,
+        loop_wait_timeout_seconds: float = 330,
+    ) -> None:
+        for name, value in (("steps", steps), ("retrieval_interval", retrieval_interval)):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        if isinstance(distance_steps, bool) or not isinstance(distance_steps, int) or distance_steps < 0:
+            raise ValueError("distance_steps must be a non-negative integer")
+        if not agent_id or not service_identity:
+            raise ValueError("agent_id and service_identity are required")
+        if (isinstance(loop_wait_timeout_seconds, bool)
+                or not isinstance(loop_wait_timeout_seconds, (int, float))
+                or not math.isfinite(loop_wait_timeout_seconds) or loop_wait_timeout_seconds <= 0):
+            raise ValueError("loop_wait_timeout_seconds must be finite and positive")
+        self.directory = Path(directory)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.run_id = run_id
+        self.steps = steps
+        self.interval = retrieval_interval
+        self.distance = distance_steps
+        self.agent_id = agent_id
+        self.retriever = retriever
+        self.audit = audit
+        self.loop_wait_timeout_seconds = loop_wait_timeout_seconds
+        config = {
+            "schema": 1, "steps": steps, "retrieval_interval": retrieval_interval,
+            "distance_steps": distance_steps, "agent_id": agent_id,
+            "service_identity": service_identity,
+            "workload": "synthetic-exact-key-v2",
+        }
+        self.journal = QualificationJournal(
+            self.directory / "journal.sqlite3", run_id, config, min_free_bytes=min_free_bytes
+        )
+        self.memory = MemoryStore(self.directory / "memory.sqlite3", retention_days=None)
+
+    @staticmethod
+    def _fact(step: int) -> str:
+        return f"Synthetic marker {step} contains blue marbles."
+
+    @staticmethod
+    def _key(step: int) -> str:
+        return f"item-{step}"
+
+    def _retrieval_target(self, memory_step: int) -> tuple[str, int]:
+        if (memory_step // self.interval) % 2 == 0:
+            return "current", memory_step
+        target = max(1, memory_step - self.distance)
+        return self._key(target), target
+
+    def _action(self, action_number: int) -> tuple[str, int]:
+        block, offset = divmod(action_number - 1, self.interval + 1)
+        if offset == self.interval:
+            return "retrieve", (block + 1) * self.interval
+        return "write", block * self.interval + offset + 1
+
+    def _checkpoint_name(self, action_number: int, kind: str) -> str:
+        return f"qualification:{self.run_id}:{kind}:{action_number}"
+
+    def _check_failed_actions(self) -> None:
+        with sqlite3.connect(self.journal.path) as db:
+            for step, payload in db.execute(
+                "SELECT step, payload FROM qualification_actions WHERE run_id=? ORDER BY step",
+                (self.run_id,),
+            ):
+                if json.loads(payload)["status"] != "PASS":
+                    raise RuntimeError(f"journal contains failed action {step}; reconcile before resuming")
+
+    def _verify_memory(self, completed: int) -> None:
+        last_step = self._action(completed)[1] if completed else 0
+        pending = last_step + 1
+        next_is_write = (completed < self.steps + self.steps // self.interval
+                         and self._action(completed + 1) == ("write", pending))
+        observed: set[int] = set()
+        current_versions: set[int] = set()
+        with sqlite3.connect(self.memory.path) as db:
+            for key, version, value, source, kind, checksum in db.execute(
+                "SELECT key, version, value, source, kind, checksum FROM memories"
+            ):
+                if key == "current":
+                    number = version
+                    versions = current_versions
+                elif isinstance(key, str) and key.startswith("item-") and key[5:].isdigit():
+                    number = int(key[5:])
+                    versions = observed
+                else:
+                    raise RuntimeError("unexpected memory record in qualification database")
+                if (not isinstance(number, int) or number < 1 or number in versions
+                        or (key != "current" and (self._key(number) != key or version != 1))
+                        or (number > last_step and not (next_is_write and number == pending))
+                        or value != self._fact(number)
+                        or source != "qualification-synthetic" or kind != "fact"
+                        or hashlib.sha256(value.encode()).hexdigest() != checksum):
+                    raise RuntimeError("qualification memory is incomplete or corrupted")
+                versions.add(number)
+        if observed != current_versions or sum(number <= last_step for number in observed) != last_step:
+            raise RuntimeError("qualification memory is incomplete or corrupted")
+
+    def _verify_completed_retrievals(self, completed: int) -> None:
+        for action_number in range(self.interval + 1, completed + 1, self.interval + 1):
+            memory_step = self._action(action_number)[1]
+            key, target = self._retrieval_target(memory_step)
+            saved = self.memory.restore(self._checkpoint_name(action_number, "result"))
+            wait = saved.get("loop_wait_seconds") if isinstance(saved, dict) else None
+            if (isinstance(wait, bool) or not isinstance(wait, (int, float))
+                    or not math.isfinite(wait) or wait < 0):
+                raise RuntimeError(f"retrieval checkpoint {action_number} has invalid wait time")
+            expected = {
+                "action": action_number,
+                "request_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{self.run_id}:{action_number}")),
+                "memory_step": memory_step, "target_step": target,
+                "distance_steps": memory_step - target, "key": key,
+                "answer_sha256": hashlib.sha256(self._fact(target).encode()).hexdigest(), "released": True,
+                "loop_wait_seconds": wait,
+            }
+            if saved != expected:
+                raise RuntimeError(f"retrieval checkpoint {action_number} is missing or corrupt")
+            self.audit.verify_release(expected["request_id"], self.agent_id, self._fact(target))
+
+    def _write(self, memory_step: int) -> dict[str, Any]:
+        key, value = self._key(memory_step), self._fact(memory_step)
+        records = self.memory.put_many(
+            [(key, value, "qualification-synthetic"), ("current", value, "qualification-synthetic")],
+            idempotency_key=f"{self.run_id}:memory:{memory_step}",
+        )
+        if (len(records) != 2 or records[0].version != 1 or records[1].version != memory_step
+                or self.memory.get(key) != records[0] or self.memory.get("current") != records[1]):
+            raise RuntimeError(f"memory verification failed at step {memory_step}")
+        return {"memory_step": memory_step, "key": key, "version": records[0].version,
+                "current_version": records[1].version}
+
+    def _retrieve(self, action_number: int, memory_step: int, loop_wait_seconds: float) -> dict[str, Any]:
+        key, target = self._retrieval_target(memory_step)
+        request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{self.run_id}:{action_number}"))
+        intent = self._checkpoint_name(action_number, "intent")
+        if self.memory.restore(intent) is not None:
+            raise RuntimeError(f"remote action {action_number} has an unresolved request intent")
+        self.memory.checkpoint(intent, {"request_id": request_id, "action": action_number})
+        result = self.retriever.govern_query(
+            self.agent_id, f"retrieve memory {key}", request_id,
+            include_answer=True, timeout_seconds=120,
+        )
+        metadata = result.get("response_metadata", {})
+        if (result.get("status") != "PASS" or metadata.get("released") is not True
+                or ("request_id" in metadata and metadata["request_id"] != request_id)
+                or result.get("answer") != self._fact(target)):
+            raise RuntimeError(f"governed retrieval failed correctness or correlation at action {action_number}")
+        self.audit.verify_release(request_id, self.agent_id, self._fact(target))
+        evidence = {
+            "action": action_number, "request_id": request_id, "memory_step": memory_step,
+            "target_step": target, "distance_steps": memory_step - target,
+            "key": key, "answer_sha256": hashlib.sha256(result["answer"].encode()).hexdigest(),
+            "released": True, "loop_wait_seconds": loop_wait_seconds,
+        }
+        self.memory.checkpoint(self._checkpoint_name(action_number, "result"), evidence)
+        if self.memory.restore(self._checkpoint_name(action_number, "result")) != evidence:
+            raise RuntimeError("retrieval checkpoint verification failed")
+        return evidence
+
+    @staticmethod
+    def _resource_sample(supervisor: StopCheck) -> dict[str, Any]:
+        supervisor.check()
+        sample = supervisor.latest_sample
+        if sample is None:
+            raise RuntimeError("resource supervisor has no sample")
+        return {
+            "sample_monotonic_seconds": sample.monotonic_seconds,
+            "sample_age_seconds": time.monotonic() - sample.monotonic_seconds,
+            "process_count": sample.process_count,
+            "tree_rss_bytes": sample.tree_rss_bytes,
+            "tree_cpu_percent_one_core": sample.tree_cpu_percent_one_core,
+            "host_available_memory_bytes": sample.host_available_memory_bytes,
+            "disk_free_bytes": dict(sample.disk_free_bytes),
+        }
+
+    def run(self, *, max_actions: int | None = None, supervisor: StopCheck | None = None) -> dict[str, Any]:
+        if max_actions is not None and (
+            isinstance(max_actions, bool) or not isinstance(max_actions, int) or max_actions < 1
+        ):
+            raise ValueError("max_actions must be a positive integer")
+        state = self.journal.verify()
+        self._check_failed_actions()
+        total_actions = self.steps + self.steps // self.interval
+        completed = state["completed_step"]
+        if completed > total_actions:
+            raise RuntimeError("journal exceeds configured workload")
+        self._verify_memory(completed)
+        self._verify_completed_retrievals(completed)
+        end = total_actions if max_actions is None else min(total_actions, completed + max_actions)
+        for action_number in range(completed + 1, end + 1):
+            if supervisor is not None:
+                supervisor.check()
+            operation, memory_step = self._action(action_number)
+            if operation == "retrieve":
+                wait_started = time.monotonic()
+                self.audit.wait_for_capacity(self.agent_id, self.loop_wait_timeout_seconds, supervisor)
+                loop_wait_seconds = time.monotonic() - wait_started
+                function = lambda: self._retrieve(action_number, memory_step, loop_wait_seconds)
+            else:
+                function = lambda: self._write(memory_step)
+            self.journal.run_step(
+                action_number, "framework", "memory" if operation == "write" else "Recall/RAG",
+                operation, {"memory_step": memory_step, "distance_steps": self.distance},
+                function, integration="Recall/RAG" if operation == "retrieve" else None,
+                resource_sampler=(lambda: self._resource_sample(supervisor)) if supervisor else None,
+            )
+        state = self.journal.verify()
+        return {
+            **state, "total_actions": total_actions, "complete": state["completed_step"] == total_actions,
+            "retrieval_scope": "exact-key external memory; distance in writes, not tokens or model context",
+        }

@@ -1,5 +1,11 @@
 # Action tracing
 
+**Later update:** the bounded memory/RAG workload records the latest sampled
+process-tree resource data in each wrapped journal action and checks actual
+RAG audit rows and result checkpoints on resume. This is still not complete
+distributed or internal action tracing; see
+[integrated memory workload](INTEGRATED_MEMORY_WORKLOAD.md).
+
 `QualificationJournal.run_step` records explicitly wrapped actions with a
 run ID, monotonic step number, repository/component/action, optional
 integration, UTC timestamp, duration, input/output SHA-256 identifiers,
