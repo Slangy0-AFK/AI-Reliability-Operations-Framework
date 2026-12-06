@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from ai_reliability.memory import MemoryStore
 from ai_reliability.resource_supervisor import ResourceSupervisor
@@ -53,11 +54,23 @@ class RagWorkloadIntegrationTests(unittest.TestCase):
                         root, "real-rag-integration", steps=2, retrieval_interval=2, distance_steps=1,
                         agent_id="test-agent", service_identity=base, retriever=adapter,
                         audit=SQLiteRagAudit(database), propagate_events=True, require_backend_execution=True,
+                        checkpoint_authentication_key=b"test-only-checkpoint-key-32-bytes",
                     )
                     with ResourceSupervisor(
                         [os.getpid(), process.pid], disk_limits={root: 1024**3},
                         min_available_memory_bytes=1024**3, max_tree_rss_bytes=512 * 1024**2,
                     ) as supervisor, _environment({"RECALL_ALLOW_RAG_GOVERN": "1"}):
+                        governed_query = adapter.govern_query
+
+                        def discard_response(*args, **kwargs):
+                            governed_query(*args, **kwargs)
+                            raise ConnectionError("controlled response loss")
+
+                        with patch.object(adapter, "govern_query", side_effect=discard_response):
+                            with self.assertRaises(ConnectionError):
+                                workload.run(supervisor=supervisor)
+                        recovery = workload.reconcile_failed_retrieval(supervisor=supervisor)
+                        self.assertEqual(recovery["error_type"], "ConnectionError")
                         self.assertTrue(workload.run(supervisor=supervisor)["complete"])
                         self.assertTrue(workload.run(supervisor=supervisor)["complete"])
                     checkpoint = workload.memory.restore("qualification:real-rag-integration:result:3")

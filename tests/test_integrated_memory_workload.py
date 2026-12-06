@@ -20,6 +20,7 @@ class FakeService:
         self.executions = {}
         self.interrupt = interrupt
         self.interrupt_after_write = False
+        self.fail_after_write = False
 
     def health(self):
         return {"status": "PASS"}
@@ -33,6 +34,8 @@ class FakeService:
         self.executions[experiment_id] = self.execution
         if self.interrupt_after_write:
             raise KeyboardInterrupt()
+        if self.fail_after_write:
+            raise ConnectionError("controlled response loss")
         result = {"status": "PASS", "response_metadata": {"released": True}, "answer": answer}
         if self.execution is not None:
             result["response_metadata"]["execution"] = self.execution
@@ -250,6 +253,71 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "failed action"):
             self.workload().run()
         self.assertEqual(self.service.rows, {})
+
+    def test_journaled_response_loss_recovers_without_rewriting_failure_or_resending(self):
+        audited = {}
+
+        def audit(event, details):
+            audited[event["event_id"]] = (event, details)
+            return {"status": "PASS", "response": {
+                "ok": True, "protocol": "mathmesh-integration-audit-v1",
+                "event_id": event["event_id"], "seq": len(audited),
+                "rowHash": "b" * 64, "replayed": False,
+            }}
+
+        options = {
+            "propagate_events": True, "checkpoint_authentication_key": b"k" * 32,
+            "integration_audit": audit, "integration_audit_identity": "test-service",
+        }
+        self.service.fail_after_write = True
+        with self.assertRaises(ConnectionError):
+            self.workload(**options).run(max_actions=3)
+        self.service.fail_after_write = False
+        workload = self.workload(**options)
+        with self.assertRaisesRegex(RuntimeError, "failed action"):
+            workload.run()
+        request_id = next(iter(self.service.rows))
+        original = self.service.rows.pop(request_id)
+        with self.assertRaisesRegex(RuntimeError, "audit mismatch"):
+            workload.reconcile_failed_retrieval()
+        self.service.rows[request_id] = original
+        recovered = workload.reconcile_failed_retrieval()
+        self.assertEqual((recovered["action"], recovered["error_type"]), (3, "ConnectionError"))
+        self.assertIn(original[2]["event_id"], audited)
+        with sqlite3.connect(workload.journal.path) as db:
+            payload = json.loads(db.execute(
+                "SELECT payload FROM qualification_actions WHERE step=3"
+            ).fetchone()[0])
+        self.assertEqual((payload["status"], payload["error_type"]), ("FAIL", "ConnectionError"))
+        self.assertEqual(len(self.service.rows), 1)
+        completed = self.workload(**options).run()
+        self.assertTrue(completed["complete"])
+        self.assertEqual(completed["recovered_failed_actions"], 1)
+        self.assertFalse(completed["all_journaled_actions_passed"])
+        self.assertEqual(len(self.service.rows), 2)
+
+    def test_failed_retrieval_recovery_requires_authentication_and_detects_tampering(self):
+        self.service.fail_after_write = True
+        with self.assertRaises(ConnectionError):
+            self.workload(propagate_events=True).run(max_actions=3)
+        with self.assertRaisesRegex(RuntimeError, "authenticated checkpoints"):
+            self.workload(propagate_events=True).reconcile_failed_retrieval()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            service = FakeService(root / "memory.sqlite3")
+            service.fail_after_write = True
+            workload = IntegratedMemoryWorkload(
+                root, "run", steps=2, retrieval_interval=2, distance_steps=1, agent_id="test",
+                service_identity="test", retriever=service, audit=service, propagate_events=True,
+                checkpoint_authentication_key=b"k" * 32,
+            )
+            with self.assertRaises(ConnectionError):
+                workload.run()
+            workload.reconcile_failed_retrieval()
+            with sqlite3.connect(root / "memory.sqlite3") as db:
+                db.execute("UPDATE checkpoints SET payload='{}' WHERE name='qualification:run:failure-recovery:3'")
+            with self.assertRaises(IntegrityError):
+                workload.run()
 
     def test_reconcile_committed_remote_action_without_resending(self):
         self.service.interrupt_after_write = True

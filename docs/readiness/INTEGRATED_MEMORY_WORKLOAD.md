@@ -31,8 +31,14 @@ already saved before the interruption is preserved. The journal action is
 `reconcile_retrieve`; its duration is recovery time, not the lost request's
 retrieval latency, and must not be used as a live retrieval-speed sample.
 Missing or mismatched
-audit evidence stops reconciliation; an action already journaled as failed
-requires manual investigation and cannot be automatically reconciled. Older
+audit evidence stops reconciliation. For the latest retrieval already
+journaled as failed, `--reconcile-failed-retrieval` can record an authenticated
+recovery checkpoint after verifying the same RAG release and event without
+resending. It requires the checkpoint key and event propagation; it preserves
+the failed journal action and its error type, and records recovery duration
+separately. A completed run with such a failure reports
+`recovered_failed_actions` and does not report `all_journaled_actions_passed`. A held,
+missing, mismatched or unverifiable audit cannot be reconciled this way. Older
 intents without a recorded loop-wait duration also require manual handling.
 The RAG health check and database read are separate, non-atomic operations;
 the service and supplied audit database must actually correspond. A matching

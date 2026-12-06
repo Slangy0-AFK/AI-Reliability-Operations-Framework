@@ -60,8 +60,11 @@ def main() -> None:
     parser.add_argument("--propagate-events", action="store_true")
     parser.add_argument("--require-backend-execution", action="store_true",
                         help="reject retrieval or generation cache hits using RAG execution evidence")
-    parser.add_argument("--reconcile-pending-retrieval", action="store_true",
-                        help="check a lost response against the audit; do not resend it")
+    reconciliation = parser.add_mutually_exclusive_group()
+    reconciliation.add_argument("--reconcile-pending-retrieval", action="store_true",
+                                help="check an unjournaled lost response against the audit; do not resend it")
+    reconciliation.add_argument("--reconcile-failed-retrieval", action="store_true",
+                                help="authenticate recovery of a journaled failed retrieval without resending")
     parser.add_argument("--loop-wait-timeout-seconds", type=float, default=330)
     parser.add_argument("--min-free-bytes", type=int, default=2 * 1024**3)
     parser.add_argument("--min-available-memory-bytes", type=int, default=4 * 1024**3)
@@ -142,6 +145,8 @@ def main() -> None:
             raise RuntimeError("RAG authentication probe failed") from error
         if args.reconcile_pending_retrieval:
             print(json.dumps(workload.reconcile_pending_retrieval(supervisor=supervisor), indent=2))
+        elif args.reconcile_failed_retrieval:
+            print(json.dumps(workload.reconcile_failed_retrieval(supervisor=supervisor), indent=2))
         else:
             print(json.dumps(workload.run(max_actions=args.max_actions, supervisor=supervisor), indent=2))
 

@@ -157,6 +157,7 @@ class IntegratedMemoryWorkload:
         self.loop_wait_timeout_seconds = loop_wait_timeout_seconds
         self.propagate_events = propagate_events
         self.integration_audit = integration_audit
+        self._checkpoint_authentication_key = checkpoint_authentication_key
         config = {
             "schema": 1, "steps": steps, "retrieval_interval": retrieval_interval,
             "distance_steps": distance_steps, "agent_id": agent_id,
@@ -325,14 +326,44 @@ class IntegratedMemoryWorkload:
             raise RuntimeError(f"retrieval intent {action_number} is corrupt")
         return intent, event
 
-    def _check_failed_actions(self) -> None:
+    def _check_failed_actions(self, *, through: int | None = None) -> int:
+        recovered_count = 0
         with sqlite3.connect(self.journal.path) as db:
-            for step, payload in db.execute(
-                "SELECT step, payload FROM qualification_actions WHERE run_id=? ORDER BY step",
+            for step, payload, row_hash in db.execute(
+                "SELECT step, payload, row_hash FROM qualification_actions WHERE run_id=? ORDER BY step",
                 (self.run_id,),
             ):
-                if json.loads(payload)["status"] != "PASS":
+                if through is not None and step > through:
+                    break
+                record = json.loads(payload)
+                if record["status"] == "PASS":
+                    continue
+                recovery = self.memory.restore(self._checkpoint_name(step, "failure-recovery"))
+                result = self.memory.restore(self._checkpoint_name(step, "result"))
+                if (self._checkpoint_authentication_key is None or not self.propagate_events
+                        or self._action(step)[0] != "retrieve"
+                        or record["action"] not in ("retrieve", "reconcile_retrieve")
+                        or not isinstance(recovery, dict) or not isinstance(result, dict)):
                     raise RuntimeError(f"journal contains failed action {step}; reconcile before resuming")
+                expected_hash = hashlib.sha256(json.dumps(
+                    result, sort_keys=True, separators=(",", ":"), allow_nan=False
+                ).encode()).hexdigest()
+                try:
+                    timestamp = datetime.fromisoformat(recovery["verified_at"].replace("Z", "+00:00"))
+                    duration = recovery["duration_seconds"]
+                    if (set(recovery) != {"action", "row_hash", "result_sha256", "verified_at",
+                                         "duration_seconds", "error_type"}
+                            or recovery["action"] != step or recovery["row_hash"] != row_hash
+                            or recovery["result_sha256"] != expected_hash
+                            or recovery["error_type"] != record["error_type"]
+                            or timestamp.tzinfo is None or timestamp.utcoffset() != timezone.utc.utcoffset(timestamp)
+                            or isinstance(duration, bool) or not isinstance(duration, (int, float))
+                            or not math.isfinite(duration) or duration < 0):
+                        raise ValueError
+                except (KeyError, AttributeError, TypeError, ValueError):
+                    raise RuntimeError(f"failed action {step} has invalid recovery evidence") from None
+                recovered_count += 1
+        return recovered_count
 
     def _verify_memory(self, completed: int) -> None:
         last_step = self._action(completed)[1] if completed else 0
@@ -453,18 +484,9 @@ class IntegratedMemoryWorkload:
             raise RuntimeError("retrieval checkpoint verification failed")
         return evidence
 
-    def reconcile_pending_retrieval(self, *, supervisor: StopCheck | None = None) -> dict[str, Any]:
-        """Record one interrupted retrieval only after checking its persisted audit."""
-        state = self.journal.verify()
-        self._check_failed_actions()
-        completed = state["completed_step"]
-        total_actions = self.steps + self.steps // self.interval
-        if completed >= total_actions or self._action(completed + 1)[0] != "retrieve":
-            raise RuntimeError("the next journal action is not a pending retrieval")
-        self._verify_memory(completed)
-        self._verify_completed_retrievals(completed)
-        self._deliver_completed_audits(completed, supervisor)
-        action_number = completed + 1
+    def _prepare_recovery(
+        self, action_number: int, supervisor: StopCheck | None,
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         memory_step = self._action(action_number)[1]
         key, target = self._retrieval_target(memory_step)
         request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{self.run_id}:{action_number}"))
@@ -492,24 +514,40 @@ class IntegratedMemoryWorkload:
         }
         if event is not None:
             evidence["event"] = event
+        return evidence, event
 
-        def verify_and_checkpoint() -> dict[str, Any]:
-            self._verify_release(request_id, self._fact(target), event)
-            name = self._checkpoint_name(action_number, "result")
-            saved = self.memory.restore(name)
-            original = {key: value for key, value in evidence.items() if key != "recovered_from_audit"}
-            if saved is not None and saved not in (evidence, original):
-                raise RuntimeError("existing retrieval checkpoint differs from audit recovery")
-            if saved is None:
-                self.memory.checkpoint(name, evidence)
-                saved = evidence
-            if self.memory.restore(name) != saved:
-                raise RuntimeError("retrieval checkpoint verification failed")
-            return saved
+    def _save_recovery_result(self, evidence: dict[str, Any], event: dict[str, Any] | None) -> dict[str, Any]:
+        self._verify_release(evidence["request_id"], self._fact(evidence["target_step"]), event)
+        name = self._checkpoint_name(evidence["action"], "result")
+        saved = self.memory.restore(name)
+        original = {key: value for key, value in evidence.items() if key != "recovered_from_audit"}
+        if saved is not None and saved not in (evidence, original):
+            raise RuntimeError("existing retrieval checkpoint differs from audit recovery")
+        if saved is None:
+            self.memory.checkpoint(name, evidence)
+            saved = evidence
+        if self.memory.restore(name) != saved:
+            raise RuntimeError("retrieval checkpoint verification failed")
+        return saved
+
+    def reconcile_pending_retrieval(self, *, supervisor: StopCheck | None = None) -> dict[str, Any]:
+        """Record one interrupted retrieval only after checking its persisted audit."""
+        state = self.journal.verify()
+        self._check_failed_actions()
+        completed = state["completed_step"]
+        total_actions = self.steps + self.steps // self.interval
+        if completed >= total_actions or self._action(completed + 1)[0] != "retrieve":
+            raise RuntimeError("the next journal action is not a pending retrieval")
+        self._verify_memory(completed)
+        self._verify_completed_retrievals(completed)
+        self._deliver_completed_audits(completed, supervisor)
+        action_number = completed + 1
+        evidence, event = self._prepare_recovery(action_number, supervisor)
 
         result = self.journal.run_step(
             action_number, "framework", "Recall/RAG", "reconcile_retrieve",
-            {"memory_step": memory_step, "distance_steps": memory_step - target}, verify_and_checkpoint,
+            {"memory_step": evidence["memory_step"], "distance_steps": evidence["distance_steps"]},
+            lambda: self._save_recovery_result(evidence, event),
             integration="Recall/RAG",
             resource_sampler=(lambda: self._resource_sample(supervisor)) if supervisor else None,
         )
@@ -517,6 +555,48 @@ class IntegratedMemoryWorkload:
             self.outbox.deliver(event["event_id"], self.integration_audit)
         self.journal.verify()
         return result
+
+    def reconcile_failed_retrieval(self, *, supervisor: StopCheck | None = None) -> dict[str, Any]:
+        """Authenticate audit-based recovery without rewriting a failed journal action."""
+        if self._checkpoint_authentication_key is None or not self.propagate_events:
+            raise RuntimeError("failed retrieval recovery requires authenticated checkpoints and events")
+        started = time.monotonic()
+        state = self.journal.verify()
+        action_number = state["completed_step"]
+        if action_number < 1 or self._action(action_number)[0] != "retrieve":
+            raise RuntimeError("the latest journal action is not a failed retrieval")
+        with sqlite3.connect(self.journal.path) as db:
+            row = db.execute(
+                "SELECT payload, row_hash FROM qualification_actions WHERE run_id=? AND step=?",
+                (self.run_id, action_number),
+            ).fetchone()
+        record = json.loads(row[0])
+        if record["status"] != "FAIL" or record["action"] not in ("retrieve", "reconcile_retrieve"):
+            raise RuntimeError("the latest journal action is not a failed retrieval")
+        self._check_failed_actions(through=action_number - 1)
+        self._verify_memory(action_number - 1)
+        self._verify_completed_retrievals(action_number - 1)
+        self._deliver_completed_audits(action_number - 1, supervisor)
+        evidence, event = self._prepare_recovery(action_number, supervisor)
+        result = self._save_recovery_result(evidence, event)
+        recovery = {
+            "action": action_number, "row_hash": row[1],
+            "result_sha256": hashlib.sha256(json.dumps(
+                result, sort_keys=True, separators=(",", ":"), allow_nan=False
+            ).encode()).hexdigest(),
+            "verified_at": datetime.now(timezone.utc).isoformat(),
+            "duration_seconds": time.monotonic() - started, "error_type": record["error_type"],
+        }
+        name = self._checkpoint_name(action_number, "failure-recovery")
+        existing = self.memory.restore(name)
+        if existing is None:
+            self.memory.checkpoint(name, recovery)
+        else:
+            recovery = existing
+        self._check_failed_actions()
+        if self.outbox is not None and self.integration_audit is not None and event is not None:
+            self.outbox.deliver(event["event_id"], self.integration_audit)
+        return recovery
 
     @staticmethod
     def _resource_sample(supervisor: StopCheck) -> dict[str, Any]:
@@ -540,7 +620,7 @@ class IntegratedMemoryWorkload:
         ):
             raise ValueError("max_actions must be a positive integer")
         state = self.journal.verify()
-        self._check_failed_actions()
+        recovered_failures = self._check_failed_actions()
         total_actions = self.steps + self.steps // self.interval
         completed = state["completed_step"]
         if completed > total_actions:
@@ -577,5 +657,7 @@ class IntegratedMemoryWorkload:
         state = self.journal.verify()
         return {
             **state, "total_actions": total_actions, "complete": state["completed_step"] == total_actions,
+            "recovered_failed_actions": recovered_failures,
+            "all_journaled_actions_passed": state["completed_step"] == total_actions and recovered_failures == 0,
             "retrieval_scope": "exact-key external memory; distance in writes, not tokens or model context",
         }
