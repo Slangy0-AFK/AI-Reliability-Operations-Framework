@@ -320,7 +320,7 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         report = self.workload(**options).retrieval_report()
         self.assertFalse(report["retrievals"][0]["conflict_sources_verified"])
         group = report["groups"][0]
-        self.assertEqual((group["correct"], group["qualified_correct"], group["exact_match_accuracy"]), (1, 0, 0))
+        self.assertEqual((group["correct"], group["source_validated_correct"], group["exact_match_accuracy"]), (1, 0, 0))
         self.assertEqual((group["content_precision"], group["content_recall"]), (1, 0.5))
 
     def test_grounded_saved_response_survives_interruption_before_journaling(self):

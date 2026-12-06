@@ -993,7 +993,7 @@ class IntegratedMemoryWorkload:
             matched = sum(sample["matching_content_count"] for sample in retrieval_samples)
             retrieved = sum(sample["retrieved_content_count"] for sample in retrieval_samples)
             relevant = sum(sample["relevant_content_count"] for sample in retrieval_samples)
-            qualified_correct = sum(
+            source_validated_correct = sum(
                 item["outcome"] == "correct"
                 and (category != "conflicting-fact" or item["conflict_sources_verified"] is True)
                 for item in items
@@ -1002,8 +1002,9 @@ class IntegratedMemoryWorkload:
                 "category": category, "distance_actions": distance, "distance_kind": kind,
                 "response_source": source, "queries": len(items), **counts,
                 "outdated_answers": sum(item.get("outdated_answer") is True for item in items),
-                "qualified_correct": qualified_correct,
-                "exact_match_accuracy": qualified_correct / len(items) if category != "negative-control" else None,
+                "source_validated_correct": source_validated_correct,
+                "exact_match_accuracy": source_validated_correct / len(items)
+                if category != "negative-control" else None,
                 "missing_rate": counts["missing"] / len(items),
                 "false_retrieval_rate": counts["false_retrieval"] / len(items)
                 if category == "negative-control" else None,
