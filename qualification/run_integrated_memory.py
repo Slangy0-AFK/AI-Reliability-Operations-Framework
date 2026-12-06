@@ -2,16 +2,25 @@
 """Run a bounded synthetic workload against an already-running local RAG service."""
 
 import argparse
+import hashlib
 import json
 import os
 import stat
 import sys
+import uuid
+from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from ai_reliability.errors import IntegrationError
+from ai_reliability.events import EventBus
+from ai_reliability.host_monitor import HostMonitor
+from ai_reliability.models import to_jsonable
+from ai_reliability.observability import Metrics
 from ai_reliability.resource_supervisor import ResourceSupervisor
+from ai_reliability.stability import StabilityToolkitAdapter
 from qualification.grounded_questions import grounded_300k_plan
 from qualification.integrated_memory_workload import IntegratedMemoryWorkload, SQLiteRagAudit
 
@@ -19,6 +28,50 @@ from qualification.integrated_memory_workload import IntegratedMemoryWorkload, S
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+def stability_preflight(
+    workload: IntegratedMemoryWorkload, repository: Path, supervisor: ResourceSupervisor,
+    *, min_free_bytes: int, min_available_memory_bytes: int,
+) -> dict:
+    script = repository / "crash_fix.py"
+    digest = hashlib.sha256(script.read_bytes()).hexdigest()
+    if workload.stability_identity != f"{repository}:{digest}":
+        raise RuntimeError("Stability toolkit identity changed")
+    supervisor.check()
+    metrics, events = Metrics(), EventBus()
+    observed = []
+    events.subscribe("host.resources.sampled", observed.append)
+    events.subscribe("stability.advisory.completed", observed.append)
+    events.subscribe("stability.advisory.failed", observed.append)
+    monitor = HostMonitor(
+        workload.directory, min_free_disk_bytes=min_free_bytes,
+        min_available_memory_bytes=min_available_memory_bytes, metrics=metrics, events=events,
+    )
+    adapter = StabilityToolkitAdapter(repository, metrics=metrics, events=events)
+    correlation_id = str(uuid.uuid4())
+
+    def persist(status: str, **details: object) -> dict:
+        name = f"qualification:{workload.run_id}:stability:{uuid.uuid4()}"
+        evidence = {
+            "run_id": workload.run_id, "correlation_id": correlation_id, "toolkit_script_sha256": digest,
+            "status": status, "advice_applied": False, **details,
+            "events": to_jsonable(observed), "measurements": to_jsonable(metrics.measurements()),
+        }
+        workload.memory.checkpoint(name, evidence)
+        if workload.memory.restore(name) != evidence:
+            raise RuntimeError("Stability preflight checkpoint verification failed")
+        return {"checkpoint": name, **evidence}
+
+    try:
+        recommendation = monitor.stability_advice(workload.steps, adapter, trace_id=correlation_id)
+        supervisor.check()
+        if hashlib.sha256(script.read_bytes()).hexdigest() != digest:
+            raise RuntimeError("Stability toolkit changed during preflight")
+    except (IntegrationError, OSError, RuntimeError, ValueError) as error:
+        persist("FAIL", error_type=type(error).__name__)
+        raise
+    return persist("PASS", recommendation=asdict(recommendation))
 
 
 def read_checkpoint_key(path: Path) -> bytes:
@@ -45,6 +98,8 @@ def main() -> None:
     parser.add_argument("--service-pid", type=int, required=True)
     parser.add_argument("--mathmesh-service-pid", type=int,
                         help="include the local MathMesh service in the monitored audit path")
+    parser.add_argument("--stability-repository", type=Path,
+                        help="run the actual toolkit advisory and persist a preflight checkpoint")
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--agent-id", required=True)
     parser.add_argument("--agent-token-env", default="RECALL_RAG_AGENT_TOKEN")
@@ -104,6 +159,9 @@ def main() -> None:
     if os.environ.get("RECALL_ALLOW_RAG_GOVERN") != "1":
         raise RuntimeError("RECALL_ALLOW_RAG_GOVERN=1 is required for governed service writes")
     key = read_checkpoint_key(args.checkpoint_key_file) if args.checkpoint_key_file is not None else None
+    stability = args.stability_repository.resolve(strict=True) if args.stability_repository is not None else None
+    stability_identity = (f"{stability}:{hashlib.sha256((stability / 'crash_fix.py').read_bytes()).hexdigest()}"
+                          if stability is not None else None)
     plan = None
     categories = tuple(args.retrieval_categories) if args.retrieval_categories is not None else None
     if args.grounded_300k_plan:
@@ -158,6 +216,7 @@ def main() -> None:
         require_backend_execution=args.require_backend_execution,
         require_retrieval_evidence=args.require_retrieval_evidence,
         synthetic_dataset=args.synthetic_dataset,
+        stability_identity=stability_identity,
     )
     roots = [os.getpid(), args.service_pid]
     if args.mathmesh_service_pid is not None:
@@ -186,14 +245,23 @@ def main() -> None:
                 raise RuntimeError(f"RAG authentication probe returned HTTP {error.code}, expected 401") from error
         except (URLError, TimeoutError) as error:
             raise RuntimeError("RAG authentication probe failed") from error
+        advice = None
+        if stability is not None and not args.retrieval_report:
+            advice = stability_preflight(
+                workload, stability, supervisor, min_free_bytes=args.min_free_bytes,
+                min_available_memory_bytes=args.min_available_memory_bytes,
+            )
         if args.reconcile_pending_retrieval:
-            print(json.dumps(workload.reconcile_pending_retrieval(supervisor=supervisor), indent=2))
+            result = workload.reconcile_pending_retrieval(supervisor=supervisor)
         elif args.reconcile_failed_retrieval:
-            print(json.dumps(workload.reconcile_failed_retrieval(supervisor=supervisor), indent=2))
+            result = workload.reconcile_failed_retrieval(supervisor=supervisor)
         elif args.retrieval_report:
-            print(json.dumps(workload.retrieval_report(), indent=2))
+            result = workload.retrieval_report()
         else:
-            print(json.dumps(workload.run(max_actions=args.max_actions, supervisor=supervisor), indent=2))
+            result = workload.run(max_actions=args.max_actions, supervisor=supervisor)
+        if advice is not None:
+            result["stability_preflight"] = advice
+        print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":

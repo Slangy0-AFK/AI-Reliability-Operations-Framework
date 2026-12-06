@@ -8,10 +8,11 @@ import unittest
 from pathlib import Path
 
 from ai_reliability.memory import MemoryStore
-from ai_reliability.errors import IntegrityError
+from ai_reliability.errors import IntegrityError, IntegrationError
+from ai_reliability.resource_supervisor import ResourceSupervisor
 from qualification.grounded_questions import build_question, grounded_300k_plan
 from qualification.integrated_memory_workload import IntegratedMemoryWorkload, SQLiteRagAudit
-from qualification.run_integrated_memory import read_checkpoint_key
+from qualification.run_integrated_memory import read_checkpoint_key, stability_preflight
 
 
 class FakeService:
@@ -406,6 +407,54 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
             db.execute("UPDATE checkpoints SET payload='{}' WHERE name='qualification:run-1:result:3'")
         with self.assertRaises(IntegrityError):
             resumed.run()
+
+    @unittest.skipUnless(os.environ.get("TEST_STABILITY_TOOLKIT_REPO"), "real toolkit checkout not configured")
+    def test_real_stability_advice_is_checkpointed_and_bound_to_run(self):
+        repository = Path(os.environ["TEST_STABILITY_TOOLKIT_REPO"]).resolve(strict=True)
+        digest = hashlib.sha256((repository / "crash_fix.py").read_bytes()).hexdigest()
+        options = {
+            "checkpoint_authentication_key": b"k" * 32,
+            "stability_identity": f"{repository}:{digest}",
+        }
+        workload = self.workload(**options)
+        with ResourceSupervisor([os.getpid()], disk_limits={self.root: 0},
+                                max_tree_rss_bytes=1024**3) as supervisor:
+            result = stability_preflight(workload, repository, supervisor,
+                                         min_free_bytes=0, min_available_memory_bytes=0)
+        checkpoint = result.pop("checkpoint")
+        self.assertEqual(workload.memory.restore(checkpoint), result)
+        self.assertFalse(result["advice_applied"])
+        self.assertGreater(result["recommendation"]["parallel_tasks"], 0)
+        self.assertEqual([event["name"] for event in result["events"]],
+                         ["host.resources.sampled", "stability.advisory.completed"])
+        self.assertTrue(all(event["trace_id"] == result["correlation_id"] for event in result["events"]))
+        self.assertTrue(any(item["name"] == "stability.recommended.parallel_tasks"
+                            for item in result["measurements"]))
+        with self.assertRaisesRegex(ValueError, "configuration"):
+            self.workload(checkpoint_authentication_key=b"k" * 32)
+
+    def test_failed_stability_advice_is_checkpointed_without_admitting_actions(self):
+        repository = self.root / "bad-toolkit"
+        repository.mkdir()
+        script = repository / "crash_fix.py"
+        script.write_text("print('invalid json')\n")
+        digest = hashlib.sha256(script.read_bytes()).hexdigest()
+        workload = self.workload(checkpoint_authentication_key=b"k" * 32,
+                                 stability_identity=f"{repository}:{digest}")
+        with ResourceSupervisor([os.getpid()], disk_limits={self.root: 0},
+                                max_tree_rss_bytes=1024**3) as supervisor:
+            with self.assertRaises(IntegrationError):
+                stability_preflight(workload, repository, supervisor,
+                                    min_free_bytes=0, min_available_memory_bytes=0)
+        with sqlite3.connect(workload.memory.path) as db:
+            names = [row[0] for row in db.execute(
+                "SELECT name FROM checkpoints WHERE name LIKE 'qualification:run-1:stability:%'"
+            )]
+        self.assertEqual(len(names), 1)
+        evidence = workload.memory.restore(names[0])
+        self.assertEqual((evidence["status"], evidence["error_type"]), ("FAIL", "IntegrationError"))
+        self.assertEqual(evidence["events"][-1]["trace_id"], evidence["correlation_id"])
+        self.assertEqual(workload.journal.verify()["completed_step"], 0)
 
     def test_mathmesh_outbox_retries_completed_action_before_resuming(self):
         stored = {}

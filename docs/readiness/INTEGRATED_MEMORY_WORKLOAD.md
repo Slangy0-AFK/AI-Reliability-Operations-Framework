@@ -240,12 +240,24 @@ provide the idempotent `recordIntegrationAudit` endpoint; an older service is
 not retry-safe. Its PID is also caller-supplied, and monitoring the Node
 service does not automatically monitor a separate PostgreSQL process.
 
+`--stability-repository /path/to/System-Stability-Toolkit` with
+`--checkpoint-key-file` runs the real toolkit's workload advisory at each
+execution or recovery preflight. It uses a fresh host resource sample, records
+the recommendation, framework events and measurements in an authenticated
+checkpoint, and fails before admitting workload actions if the advisory fails.
+The host and advisory events share a framework correlation ID. The toolkit's
+CLI does not receive that ID or emit native events, and MathMesh does not
+receive this preflight event. The toolkit script path and SHA-256 are bound to
+the run configuration and rechecked around preflight; this is not continuous
+monitoring or verification of every dependency. Advice is not automatically
+applied and does not replace resource limits.
+
 ## Qualification limits
 
 This is a prerequisite, not the full qualification runner. It tests synthetic
 facts, deterministic version changes and step distances, not token distances,
 general semantic retrieval, model long context, deletion,
-all-repository actions or a 20x end-to-end comparison. MathMesh auditing is
-optional and Stability is not called by this workload. It does not instrument all actions inside
+all-repository actions or a 20x end-to-end comparison. MathMesh auditing and
+the Stability preflight are optional. It does not instrument all actions inside
 remote services or prove exactly-once remote effects. Dedicated capacity,
 security and a correctness-matched ecosystem baseline are still needed.

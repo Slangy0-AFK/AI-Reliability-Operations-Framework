@@ -53,6 +53,7 @@ class StabilityToolkitAdapter:
         cpu_cores: int | None = None,
         memory_mb: float | None = None,
         memory_per_task_mb: float = 256.0,
+        trace_id: str | None = None,
     ) -> StabilityRecommendation:
         if isinstance(scale, bool) or not isinstance(scale, int) or scale < 1:
             raise ValueError("scale must be a positive integer")
@@ -60,6 +61,8 @@ class StabilityToolkitAdapter:
             isinstance(cpu_cores, bool) or not isinstance(cpu_cores, int) or cpu_cores < 1
         ):
             raise ValueError("cpu_cores must be a positive integer")
+        if trace_id is not None and (not isinstance(trace_id, str) or not trace_id.strip()):
+            raise ValueError("trace_id must be a non-empty string")
         for name, value, allow_zero in (
             ("memory_mb", memory_mb, True),
             ("memory_per_task_mb", memory_per_task_mb, False),
@@ -84,6 +87,7 @@ class StabilityToolkitAdapter:
                     "stability.advisory.failed",
                     {"source": self.name, "error": str(error),
                      "error_type": type(error).__name__, "inputs": dict(inputs)},
+                    trace_id=trace_id,
                 ))
             raise
 
@@ -98,6 +102,7 @@ class StabilityToolkitAdapter:
             self.events.publish(Event(
                 "stability.advisory.completed",
                 {"source": self.name, "recommendation": asdict(result), "inputs": dict(inputs)},
+                trace_id=trace_id,
             ))
         return result
 

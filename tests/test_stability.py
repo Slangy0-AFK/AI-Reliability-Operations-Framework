@@ -24,9 +24,10 @@ class StabilityAdapterTests(unittest.TestCase):
             failures = []
             framework.events.subscribe("stability.advisory.failed", failures.append)
             with self.assertRaises(IntegrationUnavailable):
-                adapter.recommend(10)
+                adapter.recommend(10, trace_id="qualification-1")
             self.assertEqual(1, framework.metrics.snapshot()["stability.advisory.failures"])
             self.assertEqual("IntegrationUnavailable", failures[0].payload["error_type"])
+            self.assertEqual("qualification-1", failures[0].trace_id)
             self.assertFalse(framework.health.check()["system_stability_toolkit"].healthy)
             self.assertEqual(1, framework.evaluation.run()["summary"]["unverified"])
             report = framework.qualify()
@@ -49,6 +50,7 @@ class StabilityAdapterTests(unittest.TestCase):
             {"scale": 1, "memory_mb": float("nan")},
             {"scale": 1, "memory_per_task_mb": 0},
             {"scale": 1, "memory_per_task_mb": None},
+            {"scale": 1, "trace_id": ""},
         ):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 adapter.recommend(**kwargs)

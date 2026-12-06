@@ -55,7 +55,9 @@ class HostMonitor:
         self._previous_cpu: tuple[int, int] | None = None
         self._previous_process: tuple[float, float] | None = None
 
-    def sample(self) -> dict[str, Any]:
+    def sample(self, *, trace_id: str | None = None) -> dict[str, Any]:
+        if trace_id is not None and (not isinstance(trace_id, str) or not trace_id.strip()):
+            raise ValueError("trace_id must be a non-empty string")
         total, idle = _host_cpu()
         now = time.monotonic()
         process_cpu = time.process_time()
@@ -91,17 +93,21 @@ class HostMonitor:
                     source="host_monitor",
                 )
         if self.events is not None:
-            self.events.publish(Event("host.resources.sampled", sample))
+            self.events.publish(Event("host.resources.sampled", sample, trace_id=trace_id))
         return sample
 
-    def stability_advice(self, scale: int, adapter: StabilityToolkitAdapter) -> StabilityRecommendation:
+    def stability_advice(
+        self, scale: int, adapter: StabilityToolkitAdapter, *, trace_id: str | None = None,
+    ) -> StabilityRecommendation:
         """Use a fresh host sample as advisory input; do not enforce its result."""
-        sample = self.sample()
+        sample = self.sample(trace_id=trace_id)
         if not sample["within_limits"]:
             raise RuntimeError("host resource guard triggered")
+        options = {"trace_id": trace_id} if trace_id is not None else {}
         return adapter.recommend(
             scale, cpu_cores=len(os.sched_getaffinity(0)),
             memory_mb=sample["host_available_memory_bytes"] / (1024 * 1024),
+            **options,
         )
 
     def compare_latency(self, baseline: Sequence[float], recent: Sequence[float]) -> dict[str, float]:

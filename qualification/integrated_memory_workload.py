@@ -146,6 +146,7 @@ class IntegratedMemoryWorkload:
         require_backend_execution: bool = False,
         require_retrieval_evidence: bool = False,
         synthetic_dataset: str = "markers",
+        stability_identity: str | None = None,
     ) -> None:
         for name, value in (("steps", steps), ("retrieval_interval", retrieval_interval)):
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -233,6 +234,11 @@ class IntegratedMemoryWorkload:
             require_retrieval_evidence and retrieval_categories is None
         ):
             raise ValueError("retrieval evidence requires grounded questions")
+        if stability_identity is not None and (
+            not isinstance(stability_identity, str) or not stability_identity
+            or checkpoint_authentication_key is None
+        ):
+            raise ValueError("Stability integration requires an identity and authenticated checkpoints")
         if integration_audit is not None and (
             not callable(integration_audit) or not propagate_events or checkpoint_authentication_key is None
             or not isinstance(integration_audit_identity, str) or not integration_audit_identity
@@ -259,6 +265,7 @@ class IntegratedMemoryWorkload:
         self.require_backend_execution = require_backend_execution
         self.require_retrieval_evidence = require_retrieval_evidence
         self.synthetic_dataset = synthetic_dataset
+        self.stability_identity = stability_identity
         self.agent_id = agent_id
         self.retriever = retriever
         self.audit = audit
@@ -292,6 +299,8 @@ class IntegratedMemoryWorkload:
             config["require_retrieval_evidence"] = True
         if synthetic_dataset != "markers":
             config["synthetic_dataset"] = synthetic_dataset
+        if stability_identity is not None:
+            config["stability_identity"] = stability_identity
         self.journal = QualificationJournal(
             self.directory / "journal.sqlite3", run_id, config, min_free_bytes=min_free_bytes,
             authentication_key=checkpoint_authentication_key,
