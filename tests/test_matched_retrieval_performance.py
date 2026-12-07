@@ -70,6 +70,19 @@ class MatchedRetrievalPerformanceTests(unittest.TestCase):
             "rss_before_bytes": 100,
             "rss_after_bytes": 120,
             "recovered_from_audit": False,
+            "model_execution": {
+                "backend": "zeta-pretrained",
+                "decode_mode": "cached",
+                "model_id": "HuggingFaceTB/SmolLM2-135M-Instruct",
+                "model_revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+                "tokenizer_id": "HuggingFaceTB/SmolLM2-135M-Instruct",
+                "tokenizer_revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+                "zeta_revision": "e2c0a01e952ce2eca7e11a21cd0b71e05cb78d6c",
+                "precision": "float32",
+                "input_tokens": 64,
+                "output_tokens": 16,
+                "model_execution_seconds": latency / 2,
+            },
         }
 
     def test_speedup_requires_matching_answers_and_non_regressed_precision(self):
@@ -80,6 +93,7 @@ class MatchedRetrievalPerformanceTests(unittest.TestCase):
         self.assertEqual(result["paired_sign_test"]["indexed_faster"], 3)
         self.assertAlmostEqual(result["paired_bootstrap_speedup_95_ci"]["lower"], 20.0)
         self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["model_provenance"]["request_count"], 6)
 
         self.progress["items"]["60800"]["indexed"]["result"]["answer"] = "wrong"
         result = compare_results(self.queries, self.progress)
@@ -130,6 +144,12 @@ class MatchedRetrievalPerformanceTests(unittest.TestCase):
         self.assertFalse(measured["answer_correct"])
         self.assertEqual(measured["answer_status"], "unsupported")
 
+    def test_paired_results_require_the_same_pinned_model_provenance(self):
+        result = self.progress["items"]["60800"]["indexed"]["result"]
+        result["model_execution"]["zeta_revision"] = "0" * 40
+        with self.assertRaisesRegex(ValueError, "provenance changed"):
+            compare_results(self.queries, self.progress)
+
     def test_completed_pair_checkpoints_are_idempotent_and_chained(self):
         progress = {"items": self.progress["items"]}
         with tempfile.TemporaryDirectory() as directory:
@@ -171,6 +191,19 @@ class MatchedRetrievalPerformanceTests(unittest.TestCase):
                 "released": True,
                 "execution": {"retrieval": "backend", "generation": "backend"},
                 "synthetic_retrieval_sha256": [expected_digest],
+                "synthetic_model_execution": {
+                    "backend": "zeta-pretrained",
+                    "decode_mode": "cached",
+                    "model_id": "HuggingFaceTB/SmolLM2-135M-Instruct",
+                    "model_revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+                    "tokenizer_id": "HuggingFaceTB/SmolLM2-135M-Instruct",
+                    "tokenizer_revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+                    "zeta_revision": "e2c0a01e952ce2eca7e11a21cd0b71e05cb78d6c",
+                    "precision": "float32",
+                    "input_tokens": 64,
+                    "output_tokens": 16,
+                    "model_execution_seconds": 0.1,
+                },
                 "event": event,
                 "reason": "rag",
             }

@@ -42,7 +42,10 @@ ABSTENTION_ANSWER = "I cannot answer from the supplied sources."
 MIN_FREE_BYTES = 2 * 1024**3
 MIN_AVAILABLE_BYTES = 2 * 1024**3
 MAX_TREE_RSS_BYTES = 1536 * 1024**2
-RUN_ID = "matched-retrieval-expanded-90-20261207"
+RUN_ID = "matched-retrieval-expanded-90-llm-20261207"
+MODEL_ID = "HuggingFaceTB/SmolLM2-135M-Instruct"
+MODEL_REVISION = "12fd25f77366fa6b3b4b768ec3050bf629380bac"
+ZETA_REVISION = "e2c0a01e952ce2eca7e11a21cd0b71e05cb78d6c"
 ZERO_HASH = "0" * 64
 
 
@@ -845,7 +848,8 @@ def _start_mathmesh(settings: dict[str, Any], source: Path,
 
 def _start_rag(mode: str, settings: dict[str, Any], state_dir: Path,
                memory_copy: Path, python: Path, framework: Path,
-               recall: Path, rag: Path, credit_target: int) -> tuple[subprocess.Popen, Any, Any]:
+               recall: Path, rag: Path, zeta: Path, model: Path,
+               credit_target: int) -> tuple[subprocess.Popen, Any, Any]:
     port = settings["rag_ports"][mode]
     environment = {
         **os.environ,
@@ -856,17 +860,19 @@ def _start_rag(mode: str, settings: dict[str, Any], state_dir: Path,
         "OMP_NUM_THREADS": "1",
         "MKL_NUM_THREADS": "1",
         "OPENBLAS_NUM_THREADS": "1",
-        "PYTHONPATH": os.pathsep.join(map(str, (framework, recall, rag))),
+        "PYTHONPATH": os.pathsep.join(map(
+            str, (Path(__file__).parent, framework, recall, rag, zeta),
+        )),
         "GOVERNOR_DB": str(state_dir / f"rag-{mode}.sqlite3"),
         "GOVERNOR_OPERATOR_KEY": settings["operator_keys"][mode],
         "GOVERNOR_AGENT_TOKENS": json.dumps({f"retrieval20x-{mode}": settings["agent_tokens"][mode]}),
-        "GOVERNOR_RAG_ADAPTER": (
-            "qualification.framework_memory_rag:create_structured_qualification_adapter"
-        ),
+        "GOVERNOR_RAG_ADAPTER": "llm_matched_rag:create_adapter",
+        "GOVERNOR_SYNTHETIC_MODEL_EVIDENCE": "1",
         "GOVERNOR_SYNTHETIC_RETRIEVAL_DIGESTS": "1",
         "FRAMEWORK_MEMORY_RAG_TEST_ONLY": "1",
         "FRAMEWORK_MEMORY_RAG_PATH": str(memory_copy),
         "FRAMEWORK_MEMORY_SEARCH_MODE": mode,
+        "FRAMEWORK_RAG_MODEL_DIRECTORY": str(model),
     }
     (state_dir / mode).mkdir(mode=0o700, exist_ok=True)
     log_path = state_dir / f"rag-{mode}.log"
@@ -960,6 +966,9 @@ def _result_from_audit(payload: dict[str, Any], expected: list[str],
                        relevant_sha256: list[str] | None = None) -> dict[str, Any]:
     answer = payload.get("answer")
     digests = payload["synthetic_retrieval_sha256"]
+    model_execution = payload.get("synthetic_model_execution")
+    if model_execution is not None and not isinstance(model_execution, dict):
+        raise ValueError("model execution evidence must be an object")
     expected_facts = _fact_statements(expected[0]) if expected else []
     relevant = (
         set(relevant_sha256) if relevant_sha256 is not None
@@ -984,6 +993,7 @@ def _result_from_audit(payload: dict[str, Any], expected: list[str],
         "matching_content_count": matching,
         "unsupported_retrieved_count": len(retrieved) - matching,
         "retrieval_audit_rows": 1,
+        "model_execution": model_execution,
         "routed_event": payload.get("event"),
     }
 
@@ -1081,6 +1091,17 @@ def _execute_side(
         verified = _result_from_audit(
             audit, query["expected"], query.get("expected_retrieval_sha256"),
         )
+        model_execution = verified.get("model_execution")
+        if (not isinstance(model_execution, dict)
+                or model_execution.get("backend") != "zeta-pretrained"
+                or model_execution.get("decode_mode") != "cached"
+                or model_execution.get("model_id") != MODEL_ID
+                or model_execution.get("model_revision") != MODEL_REVISION
+                or model_execution.get("tokenizer_id") != MODEL_ID
+                or model_execution.get("tokenizer_revision") != MODEL_REVISION
+                or model_execution.get("zeta_revision") != ZETA_REVISION
+                or model_execution.get("precision") != "float32"):
+            raise RuntimeError("live RAG audit lacks the required pinned LLM execution evidence")
         if response.get("answer") != verified["answer"] or response.get("response_metadata", {}).get(
             "released"
         ) != verified["released"]:
@@ -1138,6 +1159,7 @@ def _query_statistics(results: list[dict[str, Any]]) -> dict[str, Any]:
                   if item["content_precision"] is not None]
     recalls = [item["content_recall"] for item in results
                if item["content_recall"] is not None]
+    model_runs = [item["model_execution"] for item in results]
     statuses = Counter(item["answer_status"] for item in results)
     return {
         "query_count": len(results),
@@ -1157,6 +1179,9 @@ def _query_statistics(results: list[dict[str, Any]]) -> dict[str, Any]:
         "mean_content_recall": sum(recalls) / len(recalls) if recalls else None,
         "recall_measured_queries": len(recalls),
         "unsupported_retrieved_chunks": sum(item["unsupported_retrieved_count"] for item in results),
+        "model_execution_seconds": sum(item["model_execution_seconds"] for item in model_runs),
+        "model_input_tokens": sum(item["input_tokens"] for item in model_runs),
+        "model_output_tokens": sum(item["output_tokens"] for item in model_runs),
     }
 
 
@@ -1213,6 +1238,10 @@ def compare_results(queries: list[dict[str, Any]], progress: dict[str, Any]) -> 
     correctness = True
     precision_ok = True
     recall_ok = True
+    model_provenance = None
+    model_execution_by_mode: dict[str, list[dict[str, Any]]] = {
+        "baseline": [], "indexed": [],
+    }
     for query in queries:
         item = progress["items"][str(query["action"])]
         left, right = item["baseline"]["result"], item["indexed"]["result"]
@@ -1220,6 +1249,36 @@ def compare_results(queries: list[dict[str, Any]], progress: dict[str, Any]) -> 
                 or left.get("latency_seconds") is None or right.get("latency_seconds") is None):
             raise ValueError(f"action {query['action']} lacks a live matched timing")
         for result in (left, right):
+            evidence = result.get("model_execution")
+            evidence_fields = {
+                "backend", "decode_mode", "model_id", "model_revision", "tokenizer_id",
+                "tokenizer_revision", "zeta_revision", "precision", "input_tokens",
+                "output_tokens", "model_execution_seconds",
+            }
+            if not isinstance(evidence, dict) or set(evidence) != evidence_fields:
+                raise ValueError(f"action {query['action']} lacks audited model execution evidence")
+            provenance = {
+                name: evidence[name] for name in (
+                    "backend", "decode_mode", "model_id", "model_revision", "tokenizer_id",
+                    "tokenizer_revision", "zeta_revision", "precision",
+                )
+            }
+            if model_provenance is None:
+                model_provenance = provenance
+            elif provenance != model_provenance:
+                raise ValueError("paired model execution provenance changed during the trace")
+            if (evidence["model_id"] != MODEL_ID
+                    or evidence["model_revision"] != MODEL_REVISION
+                    or evidence["tokenizer_id"] != MODEL_ID
+                    or evidence["tokenizer_revision"] != MODEL_REVISION
+                    or evidence["zeta_revision"] != ZETA_REVISION
+                    or evidence["decode_mode"] != "cached"
+                    or evidence["precision"] != "float32"
+                    or type(evidence["input_tokens"]) is not int
+                    or type(evidence["output_tokens"]) is not int
+                    or not isinstance(evidence["model_execution_seconds"], (int, float))):
+                raise ValueError(f"action {query['action']} used incompatible model evidence")
+            model_execution_by_mode[result["mode"]].append(evidence)
             result["answer_correct"] = (
                 result.get("answer_correct", _answer_is_correct(
                     result.get("answer"), query["expected"], result.get("released") is True,
@@ -1274,6 +1333,18 @@ def compare_results(queries: list[dict[str, Any]], progress: dict[str, Any]) -> 
             "speedup": left["latency_seconds"] / right["latency_seconds"],
         })
     baseline_stats, indexed_stats = _query_statistics(baseline), _query_statistics(indexed)
+    if model_provenance is None:
+        raise ValueError("the matched trace contains no LLM execution evidence")
+    model_summary = {
+        **model_provenance,
+        "request_count": sum(len(values) for values in model_execution_by_mode.values()),
+        "baseline_execution_seconds": sum(
+            item["model_execution_seconds"] for item in model_execution_by_mode["baseline"]
+        ),
+        "indexed_execution_seconds": sum(
+            item["model_execution_seconds"] for item in model_execution_by_mode["indexed"]
+        ),
+    }
     speedup = baseline_stats["total_request_seconds"] / indexed_stats["total_request_seconds"]
     category_counts = Counter(query["category"] for query in queries)
     distance_counts = Counter(query["distance_actions"] for query in queries)
@@ -1285,6 +1356,7 @@ def compare_results(queries: list[dict[str, Any]], progress: dict[str, Any]) -> 
         "indexed_precision_not_lower": precision_ok,
         "indexed_recall_not_lower": recall_ok,
         "baseline": baseline_stats, "indexed": indexed_stats,
+        "model_provenance": model_summary,
         "paired_bootstrap_speedup_95_ci": _paired_bootstrap_speedup_interval(baseline, indexed),
         "paired_sign_test": _paired_sign_test(baseline, indexed),
         "category_counts": dict(sorted(category_counts.items())),
@@ -1292,8 +1364,8 @@ def compare_results(queries: list[dict[str, Any]], progress: dict[str, Any]) -> 
         "per_query": per_query,
         "measurement_boundary": (
             "Recall governed request wall time, including local HTTP transport, RAG retrieval, "
-            "extractive generation, citation decision and RAG audit; excludes setup, capacity wait "
-            "and MathMesh audit delivery"
+            "pinned local LLM generation, governance decision and RAG audit; excludes model/service "
+            "startup, setup, capacity wait and MathMesh audit delivery"
         ),
         "scope": "all 90 queries from the existing categorized retrieval trace against the saved 300K memory snapshot",
     }
@@ -1316,7 +1388,10 @@ def _render_report(result: dict[str, Any], metadata: dict[str, Any]) -> str:
             f"{before['latency_seconds']:.6f} | {after['latency_seconds']:.6f} | "
             f"{item['speedup']:.2f}× | {metric(before['content_precision'])} | "
             f"{metric(after['content_precision'])} | {metric(before['content_recall'])} | "
-            f"{metric(after['content_recall'])} | {before['answer_status']} / {after['answer_status']} |"
+            f"{metric(after['content_recall'])} | "
+            f"{before['model_execution']['model_execution_seconds']:.4f} / "
+            f"{after['model_execution']['model_execution_seconds']:.4f} | "
+            f"{before['answer_status']} / {after['answer_status']} |"
         )
         for mode, side in (("baseline", before), ("indexed", after)):
             if not side["answer_correct"]:
@@ -1351,13 +1426,20 @@ def _render_report(result: dict[str, Any], metadata: dict[str, Any]) -> str:
   and zero retrieved chunks.
 - Both services used separate, semantically identical copies of the saved
   599,820-record memory database, the same query text, and the same answer
-  requirements. Requests were interleaved in alternating baseline/indexed order.
+  requirements, model, tokenizer, precision and decode mode. Requests were
+  interleaved in alternating baseline/indexed order.
 - The authenticated 300K baseline was reused read-only; no 300K write or
   endurance workload was run.
 - **Timing boundary:** {result['measurement_boundary']}.
-- The path used deterministic retrieval and extractive generation; no LLM
-  inference or external model was used. Precision/recall are not defined for
-  expected-abstention cases and are reported as `n/a` there.
+- **LLM:** `{result['model_provenance']['model_id']}` at
+  `{result['model_provenance']['model_revision']}`, tokenizer revision
+  `{result['model_provenance']['tokenizer_revision']}`, Zeta
+  `{result['model_provenance']['zeta_revision']}`, CPU FP32, cached decoding.
+  It loads from locally verified artifacts; no external model service is used.
+  Model execution is included in each governed-request latency, with audited
+  seconds and token counts reported separately.
+- Precision/recall are not defined for expected-abstention cases and are
+  reported as `n/a` there.
 
 ## Aggregate results
 
@@ -1371,6 +1453,8 @@ def _render_report(result: dict[str, Any], metadata: dict[str, Any]) -> str:
 | Correct answers / accuracy | {result['baseline']['answer_correct_count']} / {result['baseline']['answer_accuracy']:.1%} | {result['indexed']['answer_correct_count']} / {result['indexed']['answer_accuracy']:.1%} |
 | Mean precision ({result['baseline']['precision_measured_queries']} measurable) | {metric(result['baseline']['mean_content_precision'])} | {metric(result['indexed']['mean_content_precision'])} |
 | Mean recall ({result['baseline']['recall_measured_queries']} measurable) | {metric(result['baseline']['mean_content_recall'])} | {metric(result['indexed']['mean_content_recall'])} |
+| Audited model execution time | {result['baseline']['model_execution_seconds']:.3f} s | {result['indexed']['model_execution_seconds']:.3f} s |
+| Model input / output tokens | {result['baseline']['model_input_tokens']} / {result['baseline']['model_output_tokens']} | {result['indexed']['model_input_tokens']} / {result['indexed']['model_output_tokens']} |
 | RAG service CPU | {result['baseline']['rag_service_cpu_seconds']:.3f} s | {result['indexed']['rag_service_cpu_seconds']:.3f} s |
 | Sampled RAG RSS peak | {result['baseline']['sampled_rag_rss_peak_bytes']} bytes | {result['indexed']['sampled_rag_rss_peak_bytes']} bytes |
 
@@ -1387,8 +1471,8 @@ def _render_report(result: dict[str, Any], metadata: dict[str, Any]) -> str:
 
 ## Individual paired results
 
-| Action | Category | Distance | Location (kind:target action) | Query | Baseline s | Indexed s | Speedup | B precision | I precision | B recall | I recall | B / I answer status |
-|---:|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| Action | Category | Distance | Location (kind:target action) | Query | Baseline s | Indexed s | Speedup | B precision | I precision | B recall | I recall | Model s B/I | B / I answer status |
+|---:|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
 {chr(10).join(rows)}
 
 ### Incorrect, missing, held, or unsupported answers
@@ -1405,6 +1489,8 @@ def _render_report(result: dict[str, Any], metadata: dict[str, Any]) -> str:
   same boot: `{result['same_boot_id']}`.
 - Pinned Framework / RAG / Recall / MathMesh / Stability revisions:
   `{json.dumps(metadata['revisions'], sort_keys=True)}`.
+- Pinned model / tokenizer / Zeta provenance:
+  `{json.dumps(result['model_provenance'], sort_keys=True)}`.
 - Stability ran advisory-only; MathMesh verified at least one receipt per
   baseline/indexed query. Startup and MathMesh delivery are excluded from
   retrieval latency.
@@ -1413,8 +1499,9 @@ def _render_report(result: dict[str, Any], metadata: dict[str, Any]) -> str:
 
 This is the complete saved 90-case synthetic trace, not a random sample from
 production traffic. The bootstrap interval and sign test describe variation
-within this fixed trace; they do not justify a general ecosystem or semantic
-model-inference claim. Host monitoring is sampled rather than hard isolation;
+within this fixed trace; they do not justify a general ecosystem speedup claim.
+Model answers are judged against the authenticated trace and retrieval evidence;
+generation latency may erase retrieval-only speedups. Host monitoring is sampled rather than hard isolation;
 the shared host had no swap. No incorrect answer is counted as a speed win.
 """
 
@@ -1429,6 +1516,8 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--mathmesh-repository", type=Path, required=True)
     parser.add_argument("--mathmesh-node-modules", type=Path, required=True)
     parser.add_argument("--stability-repository", type=Path, required=True)
+    parser.add_argument("--zeta-repository", type=Path, required=True)
+    parser.add_argument("--model-directory", type=Path, required=True)
     parser.add_argument("--python", type=Path, required=True)
     parser.add_argument("--state-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -1461,7 +1550,7 @@ def main() -> None:
 
     baseline, queries = _load_baseline_queries(baseline_output, baseline_state)
     baseline_settings = _read_private_json(baseline_state / "settings.json")
-    revisions = baseline_settings["revisions"]
+    baseline_revisions = baseline_settings["revisions"]
     repositories = {
         "framework": args.framework_repository.resolve(strict=True),
         "rag": args.rag_repository.resolve(strict=True),
@@ -1469,7 +1558,19 @@ def main() -> None:
         "mathmesh": args.mathmesh_repository.resolve(strict=True),
         "stability": args.stability_repository.resolve(strict=True),
     }
-    _verify_revisions(revisions, repositories)
+    _verify_revisions(baseline_revisions, repositories)
+    zeta = args.zeta_repository.resolve(strict=True)
+    zeta_revision = _revision(zeta)
+    if zeta_revision != ZETA_REVISION:
+        raise RuntimeError(f"pinned Zeta revision mismatch: {zeta_revision}")
+    model_directory = args.model_directory.resolve(strict=True)
+    if any(not (model_directory / name).is_file()
+           for name in ("config.json", "tokenizer.json", "tokenizer_config.json", "model.safetensors")):
+        raise FileNotFoundError("verified local SmolLM2 model artifacts are incomplete")
+    revisions = {
+        **baseline_revisions, "zeta": zeta_revision,
+        "model": f"{MODEL_ID}@{MODEL_REVISION}",
+    }
     node_modules = args.mathmesh_node_modules.resolve(strict=True)
     python = args.python.absolute()
     if not python.is_file() or not os.access(python, os.X_OK):
@@ -1481,7 +1582,9 @@ def main() -> None:
     if platform.python_version() != "3.12.3":
         raise RuntimeError("invoke this runner with the baseline's pinned Python 3.12.3 interpreter")
 
-    framework = _ensure_framework_source(repositories["framework"], revisions["framework"], state_dir)
+    framework = _ensure_framework_source(
+        repositories["framework"], baseline_revisions["framework"], state_dir,
+    )
     source = _prepare_mathmesh_source(
         repositories["mathmesh"], node_modules, revisions["mathmesh"], state_dir,
     )
@@ -1564,7 +1667,8 @@ def main() -> None:
         for mode, data_copy in (("baseline", baseline_copy), ("indexed", indexed_copy)):
             process, log, adapter = _start_rag(
                 mode, settings, state_dir, data_copy, python, framework,
-                repositories["recall"], repositories["rag"], len(queries),
+                repositories["recall"], repositories["rag"], zeta, model_directory,
+                len(queries),
             )
             processes.append(process)
             logs.append(log)
@@ -1667,6 +1771,7 @@ def main() -> None:
         }
         result["benchmark_run_id"] = RUN_ID
         result["revisions"] = revisions
+        result["model_artifact_sha256"] = _sha256_file(model_directory / "model.safetensors")
         result["benchmark_code_commit"] = args.benchmark_code_commit
         result["focused_tests"] = focused_tests
         result["baseline_output_sha256"] = _sha256_file(baseline_output)
