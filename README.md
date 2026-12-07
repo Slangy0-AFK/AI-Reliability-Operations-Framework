@@ -4,6 +4,43 @@ A local-first, early-stage Python foundation for connecting operational controls
 
 **Status: experimental, not production-ready.** The controls here are building blocks, not an isolation boundary. See [limitations and security model](docs/SECURITY_AND_LIMITATIONS.md) before using any real data or tools.
 
+## Verified results and evidence
+
+The repositories contain several completed experiments. These are separate results with different measurement scopes; they do **not** mean the full ecosystem has passed an integrated production qualification.
+
+### Matched retrieval benchmark: 23.319×
+
+A matched three-query comparison used the same verified 599,820-record memory snapshot and pinned RAG, Recall, MathMesh, and Stability revisions.
+
+- Baseline governed-request time: **3.146301 seconds** (0.954 requests/second).
+- Indexed governed-request time: **0.134922 seconds** (22.235 requests/second).
+- Measured speedup: **23.319×**.
+- All three answer pairs matched; measured source precision increased from **0.25 to 1.0** on these queries.
+- The timing includes local HTTP transport, RAG retrieval, extractive generation, citation checking, and RAG audit. It excludes setup, capacity wait, and MathMesh audit delivery.
+- This was a **retrieval-only lexical/extractive test**, not LLM inference, semantic-retrieval qualification, or a 300,000-operation endurance run. Resource monitoring was sampled and cooperative, not hard host isolation.
+
+Evidence and reproducible test code are preserved on the `qualification/20x-matched-retrieval-performance` branch:
+
+- [Benchmark report](https://github.com/Slangy0-AFK/AI-Reliability-Operations-Framework/blob/qualification/20x-matched-retrieval-performance/qualification/results/20x-matched-retrieval-20261207/REPORT.md)
+- [Machine-readable results](https://github.com/Slangy0-AFK/AI-Reliability-Operations-Framework/blob/qualification/20x-matched-retrieval-performance/qualification/results/20x-matched-retrieval-20261207/results.json)
+- [Checkpoint chain](https://github.com/Slangy0-AFK/AI-Reliability-Operations-Framework/blob/qualification/20x-matched-retrieval-performance/qualification/results/20x-matched-retrieval-20261207/checkpoints.jsonl)
+- [Benchmark runner](https://github.com/Slangy0-AFK/AI-Reliability-Operations-Framework/blob/qualification/20x-matched-retrieval-performance/qualification/run_matched_retrieval_test.py)
+- [Focused tests](https://github.com/Slangy0-AFK/AI-Reliability-Operations-Framework/blob/qualification/20x-matched-retrieval-performance/tests/test_matched_retrieval_performance.py)
+
+### Separate external-memory workload
+
+A separate completed external-memory workload recorded **300,000 operations** (299,910 writes and 90 retrieval requests). All **90/90 sampled retrievals** were scored correct, with no reported operation errors; the MathMesh audit check reported no problems across the 300,000 events. This is accuracy on the sampled requests, not proof of universal recall accuracy. It is not the same test as the 23.319× comparison.
+
+### Zeta 100,000-token processing experiment
+
+A separate CPU FP32 experiment processed **100,000 contiguous tokens**, reached position 99,999, and passed **56/56 checkpoints**. Reported throughput was 10.7199 tokens/second, total runtime 9,636.7 seconds, and peak process RSS 3,400.3 MiB. This demonstrates processing and checkpoint operation for that configuration; it does not establish accurate recall across the full sequence or a general long-context model capability.
+
+See the [Zeta completed run report](https://github.com/Slangy0-AFK/zeta-scaling-toolkit/blob/main/research/zeta100k-fresh-20261117-5bc2985bbe99/FINAL_REPORT.md).
+
+### Scope and integration status
+
+The results above are separate experiments. The central framework remains **experimental and not production-ready**. Its README's component table and [integration guide](docs/INTEGRATION_GUIDE.md) describe what is implemented, what is planned, and what must be supplied by a trusted host. Zeta, Recall/DeepTrace, and Self-Sustaining Energy are not yet verified as one fully integrated system. Model-backed end-to-end speed, independent reproduction, production security qualification, and measured electricity or dollar savings remain unproven.
+
 ## Architecture
 
 ```text
