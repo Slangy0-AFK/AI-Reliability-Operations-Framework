@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 from unittest.mock import patch
 
+from qualification.llm_matched_rag import LocalModelClient
 from qualification.run_matched_retrieval_test import (
     ABSTENTION_ANSWER,
     RUN_ID,
@@ -15,6 +16,9 @@ from qualification.run_matched_retrieval_test import (
     _make_event,
     _fact_statements,
     _copy_report_checkpoints,
+    _run_focused_tests,
+    _atomic_json,
+    _settings_path,
     compare_results,
 )
 
@@ -168,6 +172,87 @@ class MatchedRetrievalPerformanceTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "checksum failed"):
                 _copy_report_checkpoints(progress, output)
 
+    def test_settings_migration_adds_one_shared_model_endpoint(self):
+        revisions = {"framework": "pinned"}
+        legacy = {
+            "schema_version": 1,
+            "revisions": revisions,
+            "db_port": 31001,
+            "math_port": 31002,
+            "rag_ports": {"baseline": 31003, "indexed": 31004},
+            "auth_secret": "preserve-this-value",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            _atomic_json(path, legacy)
+            settings, returned_path = _settings_path(Path(directory), revisions)
+            self.assertEqual(returned_path, path)
+            self.assertEqual(settings["schema_version"], 2)
+            self.assertEqual(settings["auth_secret"], legacy["auth_secret"])
+            self.assertTrue(settings["llm_service_token"])
+            self.assertNotIn(settings["llm_port"], {
+                legacy["db_port"], legacy["math_port"], *legacy["rag_ports"].values(),
+            })
+
+    def test_focused_test_log_is_additive_and_preserves_prior_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            original_log = output / "focused-tests.log"
+            original_log.write_text("previous completed test log\n")
+            completed = type("Completed", (), {
+                "returncode": 0, "stdout": "8 passed in 0.1s\n", "stderr": "",
+            })()
+            with patch("qualification.run_matched_retrieval_test.subprocess.run",
+                       return_value=completed):
+                result = _run_focused_tests(output)
+                _run_focused_tests(output)
+            self.assertEqual(original_log.read_text(), "previous completed test log\n")
+            saved_log = output / result["log"]
+            self.assertEqual(saved_log.name, "focused-tests-shared-model.log")
+            self.assertEqual(saved_log.read_text().count("8 passed"), 2)
+
+    def test_local_model_client_returns_answer_and_evidence_with_bearer_auth(self):
+        payload = {"answer": "grounded answer", "evidence": {"model_execution_seconds": 0.1}}
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
+            @staticmethod
+            def read():
+                return json.dumps(payload).encode()
+
+        with patch("qualification.llm_matched_rag.urlopen", return_value=Response()) as urlopen:
+            result = LocalModelClient("http://127.0.0.1:31005", "secret-token").generate_with_evidence(
+                "query", ["source"],
+            )
+        self.assertEqual(result, ("grounded answer", payload["evidence"]))
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.get_header("Authorization"), "Bearer secret-token")
+        self.assertEqual(json.loads(request.data), {"query": "query", "chunks": ["source"]})
+        self.assertEqual(urlopen.call_args.kwargs["timeout"], 180)
+
+    def test_local_model_client_rejects_missing_generation_evidence(self):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
+            @staticmethod
+            def read():
+                return b'{"answer":"answer"}'
+
+        with patch("qualification.llm_matched_rag.urlopen", return_value=Response()):
+            with self.assertRaisesRegex(RuntimeError, "invalid generation evidence"):
+                LocalModelClient("http://127.0.0.1:31005", "secret-token").generate_with_evidence(
+                    "query", ["source"],
+                )
+
     def test_restart_retries_only_an_unmeasured_audited_request(self):
         query = self.queries[0]
         old_request = "request-before-interruption"
@@ -234,19 +319,24 @@ class MatchedRetrievalPerformanceTests(unittest.TestCase):
         class Sampler:
             breach = None
 
+        usage_patch = patch(
+            "qualification.run_matched_retrieval_test._proc_usage",
+            side_effect=(
+                {"cpu_microseconds": 1, "rss_bytes": 100},
+                {"cpu_microseconds": 3, "rss_bytes": 120},
+            ),
+        )
         with tempfile.TemporaryDirectory() as directory, \
              patch("qualification.run_matched_retrieval_test._audit_decision", side_effect=audit), \
              patch("qualification.run_matched_retrieval_test._check_capacity"), \
-             patch("qualification.run_matched_retrieval_test._proc_usage",
-                   side_effect=({"cpu_microseconds": 1, "rss_bytes": 100},
-                                {"cpu_microseconds": 3, "rss_bytes": 120})), \
+             usage_patch as usage_mock, \
              patch.dict(os.environ, {}, clear=True):
             result = _execute_side(
                 mode="baseline", action=query["action"], query=query, progress=progress,
                 key=b"k" * 48, progress_path=Path(directory) / "progress.json",
                 state_dir=Path(directory), adapter=Adapter(), mathmesh=MathMesh(),
                 mathmesh_url="http://127.0.0.1", mathmesh_token="token",
-                service_pid=123, sampler=Sampler(),
+                service_pid=123, sampler=Sampler(), additional_service_pids=(456,),
             )
 
         self.assertEqual(len(side["unmeasured_attempts"]), 1)
@@ -258,6 +348,9 @@ class MatchedRetrievalPerformanceTests(unittest.TestCase):
         self.assertEqual(result["request_id"], calls[-1])
         self.assertGreaterEqual(result["latency_seconds"], 0)
         self.assertEqual(result["mathmesh"]["status"], "PASS")
+        self.assertEqual([call.args[0] for call in usage_mock.call_args_list], [
+            [123, 456], [123, 456],
+        ])
 
 
 if __name__ == "__main__":

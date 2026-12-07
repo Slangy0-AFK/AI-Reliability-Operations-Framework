@@ -1,0 +1,9 @@
+2026-12-07T02:25:30.880605+00:00 preflight started; bounded retrieval-only test
+2026-12-07T02:30:31.923498+00:00 pinned repositories and saved baseline verified; Stability advisory passed
+2026-12-07T02:30:37.566250+00:00 postgres ready
+2026-12-07T02:34:02.416498+00:00 preflight started; bounded retrieval-only test
+2026-12-07T02:46:10.315935+00:00 resuming persistent state; previously completed matched pairs: 0
+2026-12-07T02:46:10.433780+00:00 pinned repositories and saved baseline verified; Stability advisory passed
+2026-12-07T02:46:13.356206+00:00 postgres ready
+2026-12-07T02:48:11.338541+00:00 benchmark interrupted: RuntimeError: sampled process-tree RSS safety threshold reached
+2026-12-07T02:48:11.393062+00:00 resource summary at interruption: {"breach": "sampled process-tree RSS safety threshold reached", "guard_events": [{"reason": "sampled process-tree RSS safety threshold reached", "timestamp_ns": 1796611690738484274}], "limits_are_sampled_not_hard_host_isolation": true, "minimum_disk_free_bytes": 9002659840, "minimum_host_available_bytes": 2534793216, "peak_process_tree_rss_bytes": 2020741120, "process_tree_cpu_seconds": 16.36, "sample_count": 570, "sample_interval_seconds": 0.2}

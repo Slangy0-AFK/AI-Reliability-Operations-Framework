@@ -666,18 +666,36 @@ def _settings_path(state_dir: Path, revisions: dict[str, str]) -> tuple[dict[str
     path = state_dir / "settings.json"
     if path.exists():
         settings = _read_private_json(path)
-        if settings.get("schema_version") != 1 or settings.get("revisions") != revisions:
+        if settings.get("revisions") != revisions:
             raise RuntimeError("test settings do not match the pinned repositories")
+        if settings.get("schema_version") == 1:
+            used_ports = {
+                settings["db_port"], settings["math_port"],
+                *settings["rag_ports"].values(),
+            }
+            llm_port = _port()
+            while llm_port in used_ports:
+                llm_port = _port()
+            settings["schema_version"] = 2
+            settings["llm_port"] = llm_port
+            settings["llm_service_token"] = secrets.token_urlsafe(32)
+            _atomic_json(path, settings)
+        if (settings.get("schema_version") != 2
+                or type(settings.get("llm_port")) is not int
+                or not isinstance(settings.get("llm_service_token"), str)
+                or not settings["llm_service_token"]):
+            raise RuntimeError("test settings do not contain a valid shared-model endpoint")
         return settings, path
     suffix = secrets.token_hex(6)
     ports = set()
-    while len(ports) < 4:
+    while len(ports) < 5:
         ports.add(_port())
-    db_port, math_port, baseline_port, indexed_port = sorted(ports)
+    db_port, math_port, llm_port, baseline_port, indexed_port = sorted(ports)
     settings = {
-        "schema_version": 1, "revisions": revisions,
+        "schema_version": 2, "revisions": revisions,
         "container": "retrieval20x-" + suffix, "volume": "retrieval20x-" + suffix,
-        "db_port": db_port, "math_port": math_port,
+        "db_port": db_port, "math_port": math_port, "llm_port": llm_port,
+        "llm_service_token": secrets.token_urlsafe(32),
         "rag_ports": {"baseline": baseline_port, "indexed": indexed_port},
         "database_password": secrets.token_urlsafe(24),
         "admin_password": secrets.token_urlsafe(24),
@@ -726,13 +744,14 @@ def _run_focused_tests(output_dir: Path) -> dict[str, Any]:
     completed = subprocess.run(
         command, cwd=repository_root, capture_output=True, text=True, check=False,
     )
-    log_path = output_dir / "focused-tests.log"
-    log_path.write_text(
-        "$ " + " ".join(command) + "\n"
-        + completed.stdout
-        + completed.stderr,
-        encoding="utf-8",
-    )
+    log_path = output_dir / "focused-tests-shared-model.log"
+    with log_path.open("a", encoding="utf-8") as stream:
+        stream.write(
+            f"\n--- {datetime.now(timezone.utc).isoformat()} ---\n"
+            + "$ " + " ".join(command) + "\n"
+            + completed.stdout
+            + completed.stderr
+        )
     match = re.search(r"(\d+) passed(?:,\s*(\d+) skipped)?", completed.stdout)
     if completed.returncode != 0 or match is None:
         raise RuntimeError(f"focused benchmark tests failed; inspect {log_path.name}")
@@ -854,10 +873,75 @@ def _start_mathmesh(settings: dict[str, Any], source: Path,
         raise
 
 
+def _start_model_service(
+    settings: dict[str, Any], state_dir: Path, memory_copy: Path, python: Path,
+    framework: Path, recall: Path, rag: Path, zeta: Path, model: Path,
+    sampler: ResourceSampler,
+) -> tuple[subprocess.Popen, Any, int, str]:
+    repository_root = Path(__file__).resolve().parent.parent
+    environment = {
+        **os.environ,
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(state_dir / "llm"),
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "OMP_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "PYTHONPATH": os.pathsep.join(map(
+            str, (framework, recall, rag, zeta, repository_root, Path(__file__).parent),
+        )),
+        "FRAMEWORK_MEMORY_RAG_PATH": str(memory_copy),
+        "FRAMEWORK_RAG_MODEL_DIRECTORY": str(model),
+        "LLM_SERVICE_TOKEN": settings["llm_service_token"],
+    }
+    service_dir = state_dir / "llm"
+    service_dir.mkdir(mode=0o700, exist_ok=True)
+    log = (state_dir / "llm-service.log").open("a", encoding="utf-8")
+    process = subprocess.Popen(
+        [str(python), "-m", "uvicorn", "llm_inference_service:app", "--host",
+         "127.0.0.1", "--port", str(settings["llm_port"]), "--no-access-log"],
+        cwd=service_dir, env=environment, stdout=log, stderr=subprocess.STDOUT,
+    )
+    sampler.add_root(process.pid)
+    url = f"http://127.0.0.1:{settings['llm_port']}"
+    try:
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            _check_capacity(state_dir)
+            if sampler.breach:
+                raise RuntimeError(sampler.breach)
+            if process.poll() is not None:
+                raise RuntimeError("shared local LLM service exited during startup")
+            try:
+                health = _http_json(url + "/health")
+                if (health.get("ready") is True
+                        and health.get("model_id") == MODEL_ID
+                        and health.get("model_revision") == MODEL_REVISION
+                        and health.get("tokenizer_revision") == MODEL_REVISION
+                        and health.get("zeta_revision") == ZETA_REVISION
+                        and health.get("precision") == "float32"):
+                    _log(state_dir / "test.log", "shared local LLM ready with pinned provenance")
+                    return process, log, process.pid, url
+            except (OSError, RuntimeError, urllib.error.URLError):
+                time.sleep(0.2)
+        raise TimeoutError("shared local LLM service did not become ready")
+    except BaseException:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        log.close()
+        raise
+
+
 def _start_rag(mode: str, settings: dict[str, Any], state_dir: Path,
                memory_copy: Path, python: Path, framework: Path,
-               recall: Path, rag: Path, zeta: Path, model: Path,
-               credit_target: int, sampler: ResourceSampler) -> tuple[subprocess.Popen, Any, Any]:
+               recall: Path, rag: Path, model_service_url: str,
+               model_service_token: str, credit_target: int,
+               sampler: ResourceSampler) -> tuple[subprocess.Popen, Any, Any]:
+    repository_root = Path(__file__).resolve().parent.parent
     port = settings["rag_ports"][mode]
     environment = {
         **os.environ,
@@ -869,7 +953,7 @@ def _start_rag(mode: str, settings: dict[str, Any], state_dir: Path,
         "MKL_NUM_THREADS": "1",
         "OPENBLAS_NUM_THREADS": "1",
         "PYTHONPATH": os.pathsep.join(map(
-            str, (Path(__file__).parent, framework, recall, rag, zeta),
+            str, (framework, recall, rag, repository_root, Path(__file__).parent),
         )),
         "GOVERNOR_DB": str(state_dir / f"rag-{mode}.sqlite3"),
         "GOVERNOR_OPERATOR_KEY": settings["operator_keys"][mode],
@@ -880,7 +964,8 @@ def _start_rag(mode: str, settings: dict[str, Any], state_dir: Path,
         "FRAMEWORK_MEMORY_RAG_TEST_ONLY": "1",
         "FRAMEWORK_MEMORY_RAG_PATH": str(memory_copy),
         "FRAMEWORK_MEMORY_SEARCH_MODE": mode,
-        "FRAMEWORK_RAG_MODEL_DIRECTORY": str(model),
+        "LLM_SERVICE_URL": model_service_url,
+        "LLM_SERVICE_TOKEN": model_service_token,
     }
     (state_dir / mode).mkdir(mode=0o700, exist_ok=True)
     log_path = state_dir / f"rag-{mode}.log"
@@ -1030,6 +1115,7 @@ def _execute_side(
     *, mode: str, action: int, query: dict[str, Any], progress: dict[str, Any], key: bytes,
     progress_path: Path, state_dir: Path, adapter: Any, mathmesh: Any, mathmesh_url: str,
     mathmesh_token: str, service_pid: int, sampler: ResourceSampler,
+    additional_service_pids: tuple[int, ...] = (),
 ) -> dict[str, Any]:
     record = _read_progress_item(progress, action)
     side = record.setdefault(mode, {})
@@ -1086,7 +1172,8 @@ def _execute_side(
         health = adapter.health()
         if health.get("status") != "PASS":
             raise RuntimeError(f"RAG audit chain is unhealthy ({mode})")
-        before = _proc_usage([service_pid])
+        service_roots = [service_pid, *additional_service_pids]
+        before = _proc_usage(service_roots)
         started = time.perf_counter()
         try:
             response = adapter.govern_query(
@@ -1097,7 +1184,7 @@ def _execute_side(
             _persist_progress(progress_path, key, progress)
             raise
         latency = time.perf_counter() - started
-        after = _proc_usage([service_pid])
+        after = _proc_usage(service_roots)
         cpu_seconds = max(0, after["cpu_microseconds"] - before["cpu_microseconds"]) / 1_000_000
         rss_before, rss_after = before["rss_bytes"], after["rss_bytes"]
         audit = _audit_decision(state_dir, mode, request_id, agent_id, event)
@@ -1184,8 +1271,8 @@ def _query_statistics(results: list[dict[str, Any]]) -> dict[str, Any]:
         "p50_latency_seconds": statistics.median(latencies),
         "p95_latency_seconds": latencies[math.ceil(0.95 * len(latencies)) - 1],
         "p99_latency_seconds": latencies[math.ceil(0.99 * len(latencies)) - 1],
-        "rag_service_cpu_seconds": sum(cpu),
-        "sampled_rag_rss_peak_bytes": max(rss) if rss else None,
+        "rag_and_model_service_cpu_seconds": sum(cpu),
+        "sampled_rag_and_model_service_rss_peak_bytes": max(rss) if rss else None,
         "answer_correct_count": sum(item["answer_correct"] for item in results),
         "answer_accuracy": sum(item["answer_correct"] for item in results) / len(results),
         "answer_status_counts": dict(sorted(statuses.items())),
@@ -1452,9 +1539,10 @@ def _render_report(result: dict[str, Any], metadata: dict[str, Any]) -> str:
   `{result['model_provenance']['model_revision']}`, tokenizer revision
   `{result['model_provenance']['tokenizer_revision']}`, Zeta
   `{result['model_provenance']['zeta_revision']}`, CPU FP32, cached decoding.
-  It loads from locally verified artifacts; no external model service is used.
-  Model execution is included in each governed-request latency, with audited
-  seconds and token counts reported separately.
+  One local loopback model process serves both RAG modes from locally verified
+  artifacts; no external hosted model service is used. Each governed-request
+  latency includes its loopback model call and generation; audited model
+  seconds and token counts are reported separately.
 - Precision/recall are not defined for expected-abstention cases and are
   reported as `n/a` there.
 
@@ -1472,8 +1560,8 @@ def _render_report(result: dict[str, Any], metadata: dict[str, Any]) -> str:
 | Mean recall ({result['baseline']['recall_measured_queries']} measurable) | {metric(result['baseline']['mean_content_recall'])} | {metric(result['indexed']['mean_content_recall'])} |
 | Audited model execution time | {result['baseline']['model_execution_seconds']:.3f} s | {result['indexed']['model_execution_seconds']:.3f} s |
 | Model input / output tokens | {result['baseline']['model_input_tokens']} / {result['baseline']['model_output_tokens']} | {result['indexed']['model_input_tokens']} / {result['indexed']['model_output_tokens']} |
-| RAG service CPU | {result['baseline']['rag_service_cpu_seconds']:.3f} s | {result['indexed']['rag_service_cpu_seconds']:.3f} s |
-| Sampled RAG RSS peak | {result['baseline']['sampled_rag_rss_peak_bytes']} bytes | {result['indexed']['sampled_rag_rss_peak_bytes']} bytes |
+| RAG + shared model service CPU | {result['baseline']['rag_and_model_service_cpu_seconds']:.3f} s | {result['indexed']['rag_and_model_service_cpu_seconds']:.3f} s |
+| Sampled RAG + shared model RSS peak | {result['baseline']['sampled_rag_and_model_service_rss_peak_bytes']} bytes | {result['indexed']['sampled_rag_and_model_service_rss_peak_bytes']} bytes |
 
 - **Aggregate speedup:** baseline total runtime ÷ indexed total runtime =
   **{result['speedup']:.3f}×**.
@@ -1691,12 +1779,18 @@ def main() -> None:
 
         monitor = ResourceSampler(state_dir, [pg_pid, math_pid])
         monitor.start()
+        model_process, model_log, model_pid, model_url = _start_model_service(
+            settings, state_dir, baseline_copy, python, framework, repositories["recall"],
+            repositories["rag"], zeta, model_directory, monitor,
+        )
+        processes.append(model_process)
+        logs.append(model_log)
         services: dict[str, tuple[int, Any, Any]] = {}
         for mode, data_copy in (("baseline", baseline_copy), ("indexed", indexed_copy)):
             process, log, adapter = _start_rag(
                 mode, settings, state_dir, data_copy, python, framework,
-                repositories["recall"], repositories["rag"], zeta, model_directory,
-                len(queries), monitor,
+                repositories["recall"], repositories["rag"], model_url,
+                settings["llm_service_token"], len(queries), monitor,
             )
             processes.append(process)
             logs.append(log)
@@ -1726,7 +1820,7 @@ def main() -> None:
                     mode=mode, action=action, query=query, progress=progress, key=progress_key,
                     progress_path=progress_path, state_dir=state_dir, adapter=adapter,
                     mathmesh=mathmesh, mathmesh_url=math_url, mathmesh_token=math_token,
-                    service_pid=pid, sampler=monitor,
+                    service_pid=pid, sampler=monitor, additional_service_pids=(model_pid,),
                 )
                 _log(log_path, f"action {action} {mode} request verified")
             pair["complete"] = all(
