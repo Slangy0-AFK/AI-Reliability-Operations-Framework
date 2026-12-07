@@ -46,6 +46,8 @@ RUN_ID = "matched-retrieval-expanded-90-llm-20261207"
 MODEL_ID = "HuggingFaceTB/SmolLM2-135M-Instruct"
 MODEL_REVISION = "12fd25f77366fa6b3b4b768ec3050bf629380bac"
 ZETA_REVISION = "e2c0a01e952ce2eca7e11a21cd0b71e05cb78d6c"
+MODEL_CONTEXT_TOKENS = 512
+MODEL_NEW_TOKENS = 64
 ZERO_HASH = "0" * 64
 
 
@@ -920,7 +922,10 @@ def _start_model_service(
                         and health.get("model_revision") == MODEL_REVISION
                         and health.get("tokenizer_revision") == MODEL_REVISION
                         and health.get("zeta_revision") == ZETA_REVISION
-                        and health.get("precision") == "float32"):
+                        and health.get("precision") == "float32"
+                        and health.get("max_context_tokens") == MODEL_CONTEXT_TOKENS
+                        and health.get("max_new_tokens") == MODEL_NEW_TOKENS
+                        and health.get("decode_mode") == "cached"):
                     _log(state_dir / "test.log", "shared local LLM ready with pinned provenance")
                     return process, log, process.pid, url
             except (OSError, RuntimeError, urllib.error.URLError):
@@ -1202,7 +1207,9 @@ def _execute_side(
                 or model_execution.get("tokenizer_id") != MODEL_ID
                 or model_execution.get("tokenizer_revision") != MODEL_REVISION
                 or model_execution.get("zeta_revision") != ZETA_REVISION
-                or model_execution.get("precision") != "float32"):
+                or model_execution.get("precision") != "float32"
+                or model_execution.get("max_context_tokens") != MODEL_CONTEXT_TOKENS
+                or model_execution.get("max_new_tokens") != MODEL_NEW_TOKENS):
             raise RuntimeError("live RAG audit lacks the required pinned LLM execution evidence")
         if response.get("answer") != verified["answer"] or response.get("response_metadata", {}).get(
             "released"
@@ -1355,7 +1362,8 @@ def compare_results(queries: list[dict[str, Any]], progress: dict[str, Any]) -> 
             evidence_fields = {
                 "backend", "decode_mode", "model_id", "model_revision", "tokenizer_id",
                 "tokenizer_revision", "zeta_revision", "precision", "input_tokens",
-                "output_tokens", "model_execution_seconds",
+                "output_tokens", "model_execution_seconds", "max_context_tokens",
+                "max_new_tokens",
             }
             if not isinstance(evidence, dict) or set(evidence) != evidence_fields:
                 raise ValueError(f"action {query['action']} lacks audited model execution evidence")
@@ -1363,6 +1371,7 @@ def compare_results(queries: list[dict[str, Any]], progress: dict[str, Any]) -> 
                 name: evidence[name] for name in (
                     "backend", "decode_mode", "model_id", "model_revision", "tokenizer_id",
                     "tokenizer_revision", "zeta_revision", "precision",
+                    "max_context_tokens", "max_new_tokens",
                 )
             }
             if model_provenance is None:
@@ -1376,6 +1385,8 @@ def compare_results(queries: list[dict[str, Any]], progress: dict[str, Any]) -> 
                     or evidence["zeta_revision"] != ZETA_REVISION
                     or evidence["decode_mode"] != "cached"
                     or evidence["precision"] != "float32"
+                    or evidence["max_context_tokens"] != MODEL_CONTEXT_TOKENS
+                    or evidence["max_new_tokens"] != MODEL_NEW_TOKENS
                     or type(evidence["input_tokens"]) is not int
                     or type(evidence["output_tokens"]) is not int
                     or not isinstance(evidence["model_execution_seconds"], (int, float))):
@@ -1538,7 +1549,9 @@ def _render_report(result: dict[str, Any], metadata: dict[str, Any]) -> str:
 - **LLM:** `{result['model_provenance']['model_id']}` at
   `{result['model_provenance']['model_revision']}`, tokenizer revision
   `{result['model_provenance']['tokenizer_revision']}`, Zeta
-  `{result['model_provenance']['zeta_revision']}`, CPU FP32, cached decoding.
+  `{result['model_provenance']['zeta_revision']}`, CPU FP32, cached decoding,
+  `{result['model_provenance']['max_context_tokens']}` context tokens and
+  `{result['model_provenance']['max_new_tokens']}` maximum output tokens.
   One local loopback model process serves both RAG modes from locally verified
   artifacts; no external hosted model service is used. Each governed-request
   latency includes its loopback model call and generation; audited model

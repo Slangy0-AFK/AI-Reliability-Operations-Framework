@@ -86,6 +86,8 @@ class MatchedRetrievalPerformanceTests(unittest.TestCase):
                 "input_tokens": 64,
                 "output_tokens": 16,
                 "model_execution_seconds": latency / 2,
+                "max_context_tokens": 512,
+                "max_new_tokens": 64,
             },
         }
 
@@ -151,6 +153,10 @@ class MatchedRetrievalPerformanceTests(unittest.TestCase):
     def test_paired_results_require_the_same_pinned_model_provenance(self):
         result = self.progress["items"]["60800"]["indexed"]["result"]
         result["model_execution"]["zeta_revision"] = "0" * 40
+        with self.assertRaisesRegex(ValueError, "provenance changed"):
+            compare_results(self.queries, self.progress)
+        result["model_execution"]["zeta_revision"] = "e2c0a01e952ce2eca7e11a21cd0b71e05cb78d6c"
+        result["model_execution"]["max_context_tokens"] = 128
         with self.assertRaisesRegex(ValueError, "provenance changed"):
             compare_results(self.queries, self.progress)
 
@@ -288,6 +294,8 @@ class MatchedRetrievalPerformanceTests(unittest.TestCase):
                     "input_tokens": 64,
                     "output_tokens": 16,
                     "model_execution_seconds": 0.1,
+                    "max_context_tokens": 512,
+                    "max_new_tokens": 64,
                 },
                 "event": event,
                 "reason": "rag",
