@@ -1651,7 +1651,7 @@ def main() -> None:
     _check_capacity(state_dir)
     log_path = output_dir / "test.log"
     _log(log_path, "preflight started; bounded retrieval-only test")
-    python = args.python.resolve(strict=True)
+    python = args.python.absolute()
     if not python.is_file() or not os.access(python, os.X_OK):
         _log(log_path, "preflight blocked: pinned Python interpreter is not executable")
         raise FileNotFoundError("pinned Python interpreter is not executable")

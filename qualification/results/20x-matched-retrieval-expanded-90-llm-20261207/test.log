@@ -9,3 +9,10 @@
 2026-12-07T02:48:11.393062+00:00 resource summary at interruption: {"breach": "sampled process-tree RSS safety threshold reached", "guard_events": [{"reason": "sampled process-tree RSS safety threshold reached", "timestamp_ns": 1796611690738484274}], "limits_are_sampled_not_hard_host_isolation": true, "minimum_disk_free_bytes": 9002659840, "minimum_host_available_bytes": 2534793216, "peak_process_tree_rss_bytes": 2020741120, "process_tree_cpu_seconds": 16.36, "sample_count": 570, "sample_interval_seconds": 0.2}
 2026-12-07T02:54:44.158038+00:00 preflight started; bounded retrieval-only test
 2026-12-07T02:56:16.776880+00:00 preflight aborted before service startup: runner interpreter was not Python 3.12.3; no retrieval pairs ran
+2026-12-07T02:56:30.981011+00:00 preflight started; bounded retrieval-only test
+2026-12-07T03:08:48.786757+00:00 resuming persistent state; previously completed matched pairs: 0
+2026-12-07T03:08:48.911675+00:00 pinned repositories and saved baseline verified; Stability advisory passed
+2026-12-07T03:08:51.136946+00:00 postgres ready
+2026-12-07T03:08:52.724487+00:00 benchmark interrupted: RuntimeError: shared local LLM service exited during startup
+2026-12-07T03:08:52.738864+00:00 resource summary at interruption: {"breach": null, "guard_events": [], "limits_are_sampled_not_hard_host_isolation": true, "minimum_disk_free_bytes": 8993722368, "minimum_host_available_bytes": 4295266304, "peak_process_tree_rss_bytes": 172879872, "process_tree_cpu_seconds": 0.0, "sample_count": 2, "sample_interval_seconds": 0.2}
+2026-12-07T03:09:24.525139+00:00 startup failure root cause: resolving the venv Python symlink selected system Python without uvicorn; no retrieval pairs ran
