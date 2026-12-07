@@ -9,6 +9,12 @@ from urllib.request import Request, urlopen
 
 from qualification.framework_memory_rag import StructuredQualificationRag
 
+MODEL_EVIDENCE_FIELDS = frozenset({
+    "backend", "decode_mode", "model_id", "model_revision", "tokenizer_id",
+    "tokenizer_revision", "zeta_revision", "precision", "input_tokens",
+    "output_tokens", "model_execution_seconds",
+})
+
 
 class LocalModelClient:
     def __init__(self, base_url: str, token: str) -> None:
@@ -35,7 +41,8 @@ class LocalModelClient:
         except (URLError, TimeoutError) as error:
             raise RuntimeError("shared local model service request failed") from error
         if (not isinstance(body, dict) or not isinstance(body.get("answer"), str)
-                or not isinstance(body.get("evidence"), dict)):
+                or not isinstance(body.get("evidence"), dict)
+                or set(body["evidence"]) != MODEL_EVIDENCE_FIELDS):
             raise RuntimeError("shared local model service returned invalid generation evidence")
         return body["answer"], body["evidence"]
 

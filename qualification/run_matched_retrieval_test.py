@@ -926,7 +926,11 @@ def _start_model_service(
                         and health.get("max_context_tokens") == MODEL_CONTEXT_TOKENS
                         and health.get("max_new_tokens") == MODEL_NEW_TOKENS
                         and health.get("decode_mode") == "cached"):
-                    _log(state_dir / "test.log", "shared local LLM ready with pinned provenance")
+                    _log(
+                        state_dir / "test.log",
+                        "shared local LLM ready with pinned provenance and "
+                        f"{MODEL_CONTEXT_TOKENS}/{MODEL_NEW_TOKENS} context/output token limits",
+                    )
                     return process, log, process.pid, url
             except (OSError, RuntimeError, urllib.error.URLError):
                 time.sleep(0.2)
@@ -1207,9 +1211,7 @@ def _execute_side(
                 or model_execution.get("tokenizer_id") != MODEL_ID
                 or model_execution.get("tokenizer_revision") != MODEL_REVISION
                 or model_execution.get("zeta_revision") != ZETA_REVISION
-                or model_execution.get("precision") != "float32"
-                or model_execution.get("max_context_tokens") != MODEL_CONTEXT_TOKENS
-                or model_execution.get("max_new_tokens") != MODEL_NEW_TOKENS):
+                or model_execution.get("precision") != "float32"):
             raise RuntimeError("live RAG audit lacks the required pinned LLM execution evidence")
         if response.get("answer") != verified["answer"] or response.get("response_metadata", {}).get(
             "released"
@@ -1362,8 +1364,7 @@ def compare_results(queries: list[dict[str, Any]], progress: dict[str, Any]) -> 
             evidence_fields = {
                 "backend", "decode_mode", "model_id", "model_revision", "tokenizer_id",
                 "tokenizer_revision", "zeta_revision", "precision", "input_tokens",
-                "output_tokens", "model_execution_seconds", "max_context_tokens",
-                "max_new_tokens",
+                "output_tokens", "model_execution_seconds",
             }
             if not isinstance(evidence, dict) or set(evidence) != evidence_fields:
                 raise ValueError(f"action {query['action']} lacks audited model execution evidence")
@@ -1371,7 +1372,6 @@ def compare_results(queries: list[dict[str, Any]], progress: dict[str, Any]) -> 
                 name: evidence[name] for name in (
                     "backend", "decode_mode", "model_id", "model_revision", "tokenizer_id",
                     "tokenizer_revision", "zeta_revision", "precision",
-                    "max_context_tokens", "max_new_tokens",
                 )
             }
             if model_provenance is None:
@@ -1385,8 +1385,6 @@ def compare_results(queries: list[dict[str, Any]], progress: dict[str, Any]) -> 
                     or evidence["zeta_revision"] != ZETA_REVISION
                     or evidence["decode_mode"] != "cached"
                     or evidence["precision"] != "float32"
-                    or evidence["max_context_tokens"] != MODEL_CONTEXT_TOKENS
-                    or evidence["max_new_tokens"] != MODEL_NEW_TOKENS
                     or type(evidence["input_tokens"]) is not int
                     or type(evidence["output_tokens"]) is not int
                     or not isinstance(evidence["model_execution_seconds"], (int, float))):
@@ -1550,8 +1548,8 @@ def _render_report(result: dict[str, Any], metadata: dict[str, Any]) -> str:
   `{result['model_provenance']['model_revision']}`, tokenizer revision
   `{result['model_provenance']['tokenizer_revision']}`, Zeta
   `{result['model_provenance']['zeta_revision']}`, CPU FP32, cached decoding,
-  `{result['model_provenance']['max_context_tokens']}` context tokens and
-  `{result['model_provenance']['max_new_tokens']}` maximum output tokens.
+  `{result['model_settings']['max_context_tokens']}` context tokens and
+  `{result['model_settings']['max_new_tokens']}` maximum output tokens.
   One local loopback model process serves both RAG modes from locally verified
   artifacts; no external hosted model service is used. Each governed-request
   latency includes its loopback model call and generation; audited model
@@ -1602,6 +1600,7 @@ def _render_report(result: dict[str, Any], metadata: dict[str, Any]) -> str:
 ## Resources, guards, and components
 
 - Whole-test monitor: {json.dumps(resource, sort_keys=True)}.
+- Service logs: `{result['service_log_directory']}/`.
 - Resource guard events: **{len(guard_events)}**; {json.dumps(guard_events, sort_keys=True) if guard_events else "none"}.
 - Matching hardware descriptor: **{'PASS' if result['same_hardware_descriptor'] else 'FAIL'}**;
   same boot: `{result['same_boot_id']}`.
@@ -1776,6 +1775,7 @@ def main() -> None:
     logs: list[Any] = []
     container_started = False
     monitor: ResourceSampler | None = None
+    attempt_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     try:
         container_started = True
         pg_pid = _start_postgres(settings, log_path)
@@ -1799,6 +1799,14 @@ def main() -> None:
         )
         processes.append(model_process)
         logs.append(model_log)
+        progress["model_settings"] = {
+            "model_id": MODEL_ID, "model_revision": MODEL_REVISION,
+            "tokenizer_revision": MODEL_REVISION, "zeta_revision": ZETA_REVISION,
+            "precision": "float32", "decode_mode": "cached",
+            "max_context_tokens": MODEL_CONTEXT_TOKENS,
+            "max_new_tokens": MODEL_NEW_TOKENS,
+        }
+        _persist_progress(progress_path, progress_key, progress)
         services: dict[str, tuple[int, Any, Any]] = {}
         for mode, data_copy in (("baseline", baseline_copy), ("indexed", indexed_copy)):
             process, log, adapter = _start_rag(
@@ -1868,6 +1876,7 @@ def main() -> None:
         result = compare_results(queries, progress)
         result["mathmesh_audit"] = progress["mathmesh_audit"]
         result["stability"] = stability
+        result["model_settings"] = progress["model_settings"]
         result["resource_summary"] = resource_summary
         result["memory_snapshot_semantic_sha256"] = baseline_digest
         result["memory_snapshot_records"] = record_count
@@ -1904,6 +1913,7 @@ def main() -> None:
             "baseline": machine_baseline, "expanded_test": machine_current,
         }
         result["benchmark_run_id"] = RUN_ID
+        result["service_log_directory"] = f"service-logs/{attempt_id}"
         result["resumed_from_progress"] = resumed_from_progress
         result["completed_pairs_before_run"] = completed_pairs_before_run
         result["revisions"] = revisions
@@ -1952,6 +1962,17 @@ def main() -> None:
                     process.wait(timeout=10)
         for log in logs:
             log.close()
+        service_log_directory = output_dir / "service-logs" / attempt_id
+        service_logs = (
+            ("llm-service.log", state_dir / "llm-service.log"),
+            ("rag-baseline.log", state_dir / "rag-baseline.log"),
+            ("rag-indexed.log", state_dir / "rag-indexed.log"),
+        )
+        available_logs = [(name, source) for name, source in service_logs if source.is_file()]
+        if available_logs:
+            service_log_directory.mkdir(mode=0o755, parents=True, exist_ok=True)
+            for name, source in available_logs:
+                shutil.copyfile(source, service_log_directory / name)
         if container_started:
             subprocess.run(
                 ["docker", "stop", settings["container"]],

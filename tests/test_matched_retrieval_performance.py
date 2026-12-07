@@ -86,8 +86,6 @@ class MatchedRetrievalPerformanceTests(unittest.TestCase):
                 "input_tokens": 64,
                 "output_tokens": 16,
                 "model_execution_seconds": latency / 2,
-                "max_context_tokens": 512,
-                "max_new_tokens": 64,
             },
         }
 
@@ -155,10 +153,6 @@ class MatchedRetrievalPerformanceTests(unittest.TestCase):
         result["model_execution"]["zeta_revision"] = "0" * 40
         with self.assertRaisesRegex(ValueError, "provenance changed"):
             compare_results(self.queries, self.progress)
-        result["model_execution"]["zeta_revision"] = "e2c0a01e952ce2eca7e11a21cd0b71e05cb78d6c"
-        result["model_execution"]["max_context_tokens"] = 128
-        with self.assertRaisesRegex(ValueError, "provenance changed"):
-            compare_results(self.queries, self.progress)
 
     def test_completed_pair_checkpoints_are_idempotent_and_chained(self):
         progress = {"items": self.progress["items"]}
@@ -218,7 +212,20 @@ class MatchedRetrievalPerformanceTests(unittest.TestCase):
             self.assertEqual(saved_log.read_text().count("8 passed"), 2)
 
     def test_local_model_client_returns_answer_and_evidence_with_bearer_auth(self):
-        payload = {"answer": "grounded answer", "evidence": {"model_execution_seconds": 0.1}}
+        evidence = {
+            "backend": "zeta-pretrained",
+            "decode_mode": "cached",
+            "model_id": "HuggingFaceTB/SmolLM2-135M-Instruct",
+            "model_revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+            "tokenizer_id": "HuggingFaceTB/SmolLM2-135M-Instruct",
+            "tokenizer_revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+            "zeta_revision": "e2c0a01e952ce2eca7e11a21cd0b71e05cb78d6c",
+            "precision": "float32",
+            "input_tokens": 64,
+            "output_tokens": 16,
+            "model_execution_seconds": 0.1,
+        }
+        payload = {"answer": "grounded answer", "evidence": evidence}
 
         class Response:
             def __enter__(self):
@@ -235,7 +242,7 @@ class MatchedRetrievalPerformanceTests(unittest.TestCase):
             result = LocalModelClient("http://127.0.0.1:31005", "secret-token").generate_with_evidence(
                 "query", ["source"],
             )
-        self.assertEqual(result, ("grounded answer", payload["evidence"]))
+        self.assertEqual(result, ("grounded answer", evidence))
         request = urlopen.call_args.args[0]
         self.assertEqual(request.get_header("Authorization"), "Bearer secret-token")
         self.assertEqual(json.loads(request.data), {"query": "query", "chunks": ["source"]})
@@ -252,6 +259,39 @@ class MatchedRetrievalPerformanceTests(unittest.TestCase):
             @staticmethod
             def read():
                 return b'{"answer":"answer"}'
+
+        with patch("qualification.llm_matched_rag.urlopen", return_value=Response()):
+            with self.assertRaisesRegex(RuntimeError, "invalid generation evidence"):
+                LocalModelClient("http://127.0.0.1:31005", "secret-token").generate_with_evidence(
+                    "query", ["source"],
+                )
+
+    def test_local_model_client_rejects_extra_governor_evidence_fields(self):
+        evidence = {
+            "backend": "zeta-pretrained",
+            "decode_mode": "cached",
+            "model_id": "HuggingFaceTB/SmolLM2-135M-Instruct",
+            "model_revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+            "tokenizer_id": "HuggingFaceTB/SmolLM2-135M-Instruct",
+            "tokenizer_revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+            "zeta_revision": "e2c0a01e952ce2eca7e11a21cd0b71e05cb78d6c",
+            "precision": "float32",
+            "input_tokens": 64,
+            "output_tokens": 16,
+            "model_execution_seconds": 0.1,
+            "max_context_tokens": 512,
+        }
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
+            @staticmethod
+            def read():
+                return json.dumps({"answer": "answer", "evidence": evidence}).encode()
 
         with patch("qualification.llm_matched_rag.urlopen", return_value=Response()):
             with self.assertRaisesRegex(RuntimeError, "invalid generation evidence"):
@@ -294,8 +334,6 @@ class MatchedRetrievalPerformanceTests(unittest.TestCase):
                     "input_tokens": 64,
                     "output_tokens": 16,
                     "model_execution_seconds": 0.1,
-                    "max_context_tokens": 512,
-                    "max_new_tokens": 64,
                 },
                 "event": event,
                 "reason": "rag",

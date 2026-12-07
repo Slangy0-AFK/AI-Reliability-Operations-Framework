@@ -91,9 +91,4 @@ def generate(
             or any(not isinstance(chunk, str) or len(chunk) > 16_384 for chunk in request.chunks)):
         raise HTTPException(status_code=422, detail="model request exceeds bounded input limits")
     answer, evidence = app.state.generator.generate_with_evidence(request.query, request.chunks)
-    evidence = {
-        **evidence,
-        "max_context_tokens": app.state.generator.runner.max_tokens,
-        "max_new_tokens": app.state.generator.max_new_tokens,
-    }
     return {"answer": answer, "evidence": evidence}
