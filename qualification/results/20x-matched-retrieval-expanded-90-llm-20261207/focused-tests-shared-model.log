@@ -1,2 +1,7 @@
 .........                                                                [100%]
 9 passed in 0.20s
+
+--- 2026-12-07T02:54:44.765949+00:00 ---
+$ /home/codespace/.python/current/bin/python -m pytest -q tests/test_matched_retrieval_performance.py
+.........                                                                [100%]
+9 passed in 0.19s

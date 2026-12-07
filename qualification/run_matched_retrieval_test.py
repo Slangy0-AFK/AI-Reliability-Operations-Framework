@@ -1651,6 +1651,14 @@ def main() -> None:
     _check_capacity(state_dir)
     log_path = output_dir / "test.log"
     _log(log_path, "preflight started; bounded retrieval-only test")
+    python = args.python.resolve(strict=True)
+    if not python.is_file() or not os.access(python, os.X_OK):
+        _log(log_path, "preflight blocked: pinned Python interpreter is not executable")
+        raise FileNotFoundError("pinned Python interpreter is not executable")
+    if (_run([str(python), "--version"]) != "Python 3.12.3"
+            or platform.python_version() != "3.12.3"):
+        _log(log_path, "preflight blocked: runner and service Python must both be 3.12.3")
+        raise RuntimeError("invoke this runner with the baseline's pinned Python 3.12.3 interpreter")
     focused_tests = _run_focused_tests(output_dir)
 
     baseline, queries = _load_baseline_queries(baseline_output, baseline_state)
@@ -1677,15 +1685,8 @@ def main() -> None:
         "model": f"{MODEL_ID}@{MODEL_REVISION}",
     }
     node_modules = args.mathmesh_node_modules.resolve(strict=True)
-    python = args.python.absolute()
-    if not python.is_file() or not os.access(python, os.X_OK):
-        raise FileNotFoundError("pinned Python interpreter is not executable")
     if not node_modules.is_dir() or not (node_modules / "tsx" / "package.json").is_file():
         raise FileNotFoundError("locked MathMesh node_modules are unavailable")
-    if _run([str(python), "--version"]) != "Python 3.12.3":
-        raise RuntimeError("the matched test requires the baseline's Python 3.12.3 runtime")
-    if platform.python_version() != "3.12.3":
-        raise RuntimeError("invoke this runner with the baseline's pinned Python 3.12.3 interpreter")
 
     framework = _ensure_framework_source(
         repositories["framework"], baseline_revisions["framework"], state_dir,
