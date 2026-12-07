@@ -4,16 +4,16 @@ This initial release implements practical local primitives. It is not a complete
 
 ## Not implemented
 
-- Connectors for SQL/NoSQL databases, APIs, document formats, message brokers/event streams, and an executable Self-Sustaining Energy planner.
+- Write-capable or remote database connectors, NoSQL, API mutation, arbitrary document parsing/indexing, and message-broker/event-stream delivery. Current readers are bounded local SQLite/text and allow-listed JSON GET; event import is in-process only.
 - Direct Zeta, MathMesh, and Deterministic RAG adapters in this package; their current integration path is through Recall's optional four-system harness.
 - The optional System-Stability adapter provides workload advice, not host monitoring, crash detection, automatic enforcement, or safety guarantees.
 - Retrieval ranking/indexing, semantic memory drift detection, automatic duplicate fact resolution, conversation summarization, or conflict arbitration.
 - Mathematical certification, calibrated source trust, semantic drift, optimal multidimensional scheduling, or deployment-level performance evaluation. See `MATHEMATICAL_LIMITATIONS.md`.
 - Remote/distributed multi-agent coordination, cycle-aware dependency scheduling beyond public API constraints, process workers, or transactional external side effects.
-- OpenTelemetry exporter/instrumentation, tracing backend, dashboards/UI, metrics server, alerting, resource sampling, or central error tracking.
-- Facility energy/network/CPU/memory measurement collection; the energy evidence adapter only accepts caller-sourced readings, and cost values depend entirely on supplied quantities and prices.
+- OpenTelemetry exporter/instrumentation, tracing backend, metrics server, alerting, or central error tracking. The local read-only dashboard is loopback-only, has no authentication, and is not an operational monitoring service.
+- Facility energy/network/CPU/memory measurement collection; process resource reporting is cumulative CPU time and peak RSS only. The energy evidence adapter accepts caller-sourced readings, while the separate hourly dispatch model is synthetic and its costs depend entirely on caller-supplied quantities and prices.
 - A mathematically certified model, risk probability calibration, semantically grounded context drift, globally optimal scheduling, or statistically powered performance claims.
-- Governance workflow enforcement, digital signatures, policy lifecycle, ROI calculation from financial evidence, or tamper-proof audit.
+- Durable or transactional workflow execution, rollback of external side effects, governance workflow enforcement, digital signatures, policy lifecycle, ROI calculation from financial evidence, or tamper-proof audit. The sequential workflow helper is in-process and must be paired with trusted host approvals.
 - Universal prompt-injection defense or tool sandbox.
 - Broad compatibility matrices, load testing, deployment certification, or enterprise performance claims.
 

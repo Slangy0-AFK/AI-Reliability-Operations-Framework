@@ -23,6 +23,21 @@ Resource checks are sampled, not hard isolation; the runner reserves 2 GiB
 host memory and 2 GiB free disk and supervises the RAG, MathMesh and database
 processes. It does not replace the stricter model preflight guard.
 
+After both sides finish, `qualification/compare_external_memory.py` accepts
+their state directories, final segment outputs and checkpoint key files. It
+checks authenticated measurement segments, complete journals, matching
+workloads, retrieval evidence and MathMesh audit summaries before calculating
+throughput. A 20× result requires correct answers and complete relevant
+sources on both sides, with no reduction in indexed-source precision. If
+interruption boundaries differ, it reports the observed restart-inclusive
+speed ratio but marks the 20× qualification blocked rather than treating the
+unmatched runs as a fair comparison.
+`qualification/render_external_memory_report.py` renders the completed
+comparison and final segment outputs, including per-category answers,
+latencies, resource samples and explicit model-backed limitations. Recovery
+evidence from auxiliary fault checks and storage sampling must be supplied
+in the corresponding state directories.
+
 The opt-in workload in `qualification/integrated_memory_workload.py` writes
 synthetic facts and a changing, versioned `current` value to the framework's actual
 SQLite memory and retrieves selected

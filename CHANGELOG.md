@@ -10,6 +10,11 @@
   keep the Self-Sustaining Energy project-code connection visibly blocked.
 - Document inspected repository revisions, integration boundaries, and
   individual adapter limitations.
+- Add bounded local SQLite/text and allow-listed JSON GET connectors, attributed
+  event import, a simulated hourly energy dispatch planner, policy-enforced
+  sequential workflows, and a loopback-only dashboard with JSON/CSV exports.
+- Add synthetic energy and dashboard/workflow examples and document the new
+  boundaries, assumptions, and limitations.
 
 ## 0.1.0 - 2026-12-06
 

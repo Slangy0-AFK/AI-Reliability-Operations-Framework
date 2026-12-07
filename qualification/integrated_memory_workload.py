@@ -572,6 +572,7 @@ class IntegratedMemoryWorkload:
         if self.outbox is None or self.integration_audit is None:
             return
         completed_count = 0
+        previous_event_id = None
         pending = []
         for index, item in enumerate(self.outbox.entries()):
             if supervisor is not None and index % 1000 == 0:
@@ -584,6 +585,9 @@ class IntegratedMemoryWorkload:
                     raise ValueError
                 operation, _ = self._action(number)
                 event = item["event"]
+                if event["event_id"] == previous_event_id:
+                    raise ValueError
+                previous_event_id = event["event_id"]
                 timestamp = event["occurred_at"]
                 parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
                 if parsed.tzinfo is None or parsed.utcoffset() != timezone.utc.utcoffset(parsed):
@@ -600,8 +604,7 @@ class IntegratedMemoryWorkload:
                     raise ValueError
             except (AttributeError, KeyError, TypeError, ValueError, json.JSONDecodeError):
                 raise RuntimeError("integration audit outbox contains an invalid event") from None
-        # A deterministic event ID and the outbox primary key enforce unique
-        # action numbers, so bounded entries and this count prove continuity.
+        # Sorted event IDs and deterministic IDs enforce unique action numbers.
         if completed_count != completed:
             raise RuntimeError("integration audit outbox is missing completed actions")
         if len(pending) > 1:
@@ -714,10 +717,14 @@ class IntegratedMemoryWorkload:
                          and self._action(completed + 1) == ("write", pending))
         observed = current_versions = 0
         pending_item = pending_current = False
+        previous_record = None
         with sqlite3.connect(self.memory.path) as db:
             for key, version, value, source, kind, checksum in db.execute(
-                "SELECT key, version, value, source, kind, checksum FROM memories"
+                "SELECT key, version, value, source, kind, checksum FROM memories ORDER BY key, version"
             ):
+                if (key, version) == previous_record:
+                    raise RuntimeError("qualification memory is incomplete or corrupted")
+                previous_record = (key, version)
                 if key == "current":
                     number = version
                 elif isinstance(key, str) and key.startswith("item-") and key[5:].isdigit():
@@ -737,8 +744,7 @@ class IntegratedMemoryWorkload:
                 else:
                     observed += number <= last_step
                     pending_item |= number == pending
-        # The primary key guarantees uniqueness; bounded, canonical numbers plus
-        # a count of last_step prove each committed sequence is complete.
+        # Unique, bounded, canonical numbers and their count prove continuity.
         if observed != last_step or current_versions != last_step or pending_item != pending_current:
             raise RuntimeError("qualification memory is incomplete or corrupted")
 

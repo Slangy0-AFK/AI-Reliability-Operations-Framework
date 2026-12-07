@@ -24,6 +24,7 @@ class Event:
     occurred_at: datetime = field(default_factory=utc_now)
     task_id: str | None = None
     trace_id: str | None = None
+    source: str | None = None
 
 
 @dataclass(frozen=True)

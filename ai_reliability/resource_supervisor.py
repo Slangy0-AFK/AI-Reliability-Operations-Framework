@@ -56,7 +56,7 @@ def _processes() -> dict[int, _Process]:
             continue
         try:
             stat = (path / "stat").read_text()
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             continue
         end = stat.rfind(")")
         if end < 0:

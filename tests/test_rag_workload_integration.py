@@ -71,6 +71,59 @@ def disconnecting_proxy(upstream):
 
 @unittest.skipUnless(os.environ.get("TEST_RAG_REPO"), "actual RAG checkout is not configured")
 class RagWorkloadIntegrationTests(unittest.TestCase):
+    def test_structured_external_memory_uses_real_governed_sources(self):
+        from adapters.rag_adapter import DeterministicRAGAdapter
+
+        repository = Path(os.environ["TEST_RAG_REPO"]).resolve(strict=True)
+        framework = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory(prefix="rag-structured-test-") as directory:
+            root = Path(directory)
+            memory, database = root / "memory.sqlite3", root / "rag.sqlite3"
+            MemoryStore(memory, retention_days=None)
+            key, token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+            env = {
+                "PATH": os.environ.get("PATH", ""), "HOME": str(root), "PYTHONNOUSERSITE": "1",
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "PYTHONPATH": os.pathsep.join((str(framework), str(repository))),
+                "GOVERNOR_DB": str(database), "GOVERNOR_OPERATOR_KEY": key,
+                "GOVERNOR_AGENT_TOKENS": json.dumps({"test-agent": token}),
+                "GOVERNOR_RAG_ADAPTER": "qualification.framework_memory_rag:create_structured_qualification_adapter",
+                "FRAMEWORK_MEMORY_RAG_TEST_ONLY": "1", "FRAMEWORK_MEMORY_RAG_PATH": str(memory),
+                "FRAMEWORK_MEMORY_SEARCH_MODE": "indexed", "GOVERNOR_SYNTHETIC_RETRIEVAL_DIGESTS": "1",
+            }
+            base = f"http://127.0.0.1:{_port()}"
+            log_path = root / "server.log"
+            with log_path.open("w+") as log:
+                process = subprocess.Popen(
+                    [sys.executable, "-m", "uvicorn", "governor:app",
+                     "--host", "127.0.0.1", "--port", base.rsplit(":", 1)[1], "--no-access-log"],
+                    cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT,
+                )
+                try:
+                    _ready(process, base + "/health", log_path, (key, token))
+                    headers = {"X-Operator-Key": key}
+                    _request(base + "/admin/agent", data={"agent_id": "test-agent"}, headers=headers)
+                    _request(base + "/admin/agent/credit",
+                             data={"agent_id": "test-agent", "amount": 3}, headers=headers)
+                    with _environment({"RECALL_ALLOW_RAG_GOVERN": "1"}):
+                        workload = IntegratedMemoryWorkload(
+                            root, "real-rag-structured", steps=3, retrieval_interval=1, distance_steps=1,
+                            agent_id="test-agent", service_identity=base,
+                            retriever=DeterministicRAGAdapter(base, bearer_token=token),
+                            audit=SQLiteRagAudit(database), propagate_events=True, require_backend_execution=True,
+                            checkpoint_authentication_key=b"test-only-checkpoint-key-32-bytes",
+                            retrieval_plan=((4, 3), (5, 4), (6, 5)),
+                            retrieval_categories=("exact", "multi-fact", "negative-control"),
+                            require_retrieval_evidence=True, synthetic_dataset="structured",
+                        )
+                        self.assertTrue(workload.run()["complete"])
+                        results = workload.retrieval_report()["retrievals"]
+                        self.assertEqual([item["outcome"] for item in results], ["correct"] * 3)
+                        self.assertEqual(results[1]["retrieval_evidence"]["content_recall"], 1)
+                        self.assertEqual(results[2]["retrieval_evidence"]["chunk_sha256"], [])
+                finally:
+                    _stop(process)
+
     def test_grounded_decisions_use_actual_rag_audit(self):
         from adapters.rag_adapter import DeterministicRAGAdapter
 

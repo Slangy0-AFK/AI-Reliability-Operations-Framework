@@ -8,7 +8,8 @@ System-Stability adapter when a checkout is configured:
   `framework.qualify()` is called.
 - `self_sustaining_energy` accepts sourced energy readings and applies
   caller-configured energy rates. It does not invoke the energy project's
-  planning guidance.
+  planning guidance. A separate local `EnergyPlanner` provides a transparent
+  simulation, not an integration with that project or facility evidence.
 - `system_stability_toolkit` calls the toolkit's workload advisory CLI on
   demand and exposes advisory metrics, events, and interface probes. See the
   [setup and limitations](integrations/system-stability-toolkit.md).

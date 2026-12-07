@@ -10,7 +10,7 @@ A local-first, Python framework for adding reliability, security controls, data 
 |---|---|
 | Memory | SQLite versioning, source/kind metadata, checksummed records, session state, checkpoints, retention, search, conflict signal, key-based deletion, basic context-change report |
 | Security | Fail-closed tool allowlist, approval gate, actor identity, input provenance labels, redacted append-only audit events |
-| Data | CSV/JSON readers and schema, required-field, duplicate/conflict, and freshness validation with quarantine reports |
+| Data | CSV/JSON, bounded read-only SQLite, bounded text/Markdown/RST, and allow-listed GET-only JSON API connectors; event import with source attribution; schema, duplicate/conflict, and freshness validation with quarantine reports |
 | Coordination | SQLite agent registration, permission checks, task ownership, dependencies, retry limits, timeouts, and recovery |
 | Observability | Structured logging, field redaction, in-process counters and spans, health checks |
 | Reliability | Bounded retry helper and circuit breaker |
@@ -19,6 +19,9 @@ A local-first, Python framework for adding reliability, security controls, data 
 | Evaluation | Registered local checks with environment/configuration, duration, failures, and explicit unverified results |
 | Qualification | Structured status reporting, non-writing bridge to Recall's existing four-system harness, and explicit missing-integration blockers |
 | Mathematics | Shared measurements, constraints, drift/retrieval/data quality metrics, Wilson intervals, risk reporting, retry estimates, resource feasibility, budget heuristic, and weighted cost formula |
+| Workflows | Sequential in-process actions with per-step tool authorization, approval gates, trace and metric recording, and explicit failed-step results |
+| Dashboard | Loopback-only, GET-only local HTTP dashboard with current health, metrics, coordination, cost, resource, and simulated-energy summaries plus JSON/CSV downloads |
+| Energy scenarios | Transparent hourly renewable/grid/battery/generator dispatch and retrofit comparison; outputs are simulations, not facility readings or demonstrated savings |
 
 These modules are independently importable and are composed by `ReliabilityFramework`. SQLite, JSON, CSV, and Python's standard library are sufficient for the local path.
 
@@ -65,6 +68,7 @@ print(framework.costs.report())
 ```
 
 The runnable end-to-end example is [examples/quickstart.py](examples/quickstart.py). The optional API/schema example is in [docs/API.md](docs/API.md).
+The explicitly synthetic dispatch example is [examples/energy_scenario.py](examples/energy_scenario.py).
 
 ## Optional integrations
 
@@ -75,7 +79,8 @@ checkout before calling `framework.qualify()`; the bridge calls its non-writing
 qualification entry point and disables optional remote mutation flags. The
 energy adapter records sourced readings with explicit evidence labels, but the
 inspected Self-Sustaining Energy repository has no executable planner API, so
-that project connection remains blocked.
+that project connection remains blocked. The separate `EnergyPlanner`
+simulates caller-provided scenarios and does not provide facility evidence.
 
 ```python
 report = framework.qualify()

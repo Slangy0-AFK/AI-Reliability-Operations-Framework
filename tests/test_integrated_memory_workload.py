@@ -661,6 +661,39 @@ class IntegratedMemoryWorkloadTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "incomplete or corrupted"):
             self.workload().run()
 
+    def test_resume_rejects_duplicate_memory_records_even_if_schema_is_modified(self):
+        workload = self.workload()
+        workload.run(max_actions=2)
+        with sqlite3.connect(workload.memory.path) as db:
+            db.execute("CREATE TABLE copied_memories AS SELECT * FROM memories")
+            db.execute("DROP TABLE memories")
+            db.execute("ALTER TABLE copied_memories RENAME TO memories")
+            db.execute("DELETE FROM memories WHERE key='item-2'")
+            db.execute("INSERT INTO memories SELECT * FROM memories WHERE key='item-1'")
+        with self.assertRaisesRegex(RuntimeError, "incomplete or corrupted"):
+            workload.run()
+
+    def test_resume_rejects_duplicate_authenticated_outbox_events(self):
+        def audit(event, details):
+            number = json.loads(details)["action_number"]
+            return {"status": "PASS", "response": {
+                "ok": True, "protocol": "mathmesh-integration-audit-v1",
+                "event_id": event["event_id"], "seq": number,
+                "rowHash": "b" * 64, "replayed": False,
+            }}
+
+        workload = self.workload(checkpoint_authentication_key=b"k" * 32, propagate_events=True,
+                                 integration_audit=audit, integration_audit_identity="test-service")
+        workload.run(max_actions=2)
+        with sqlite3.connect(workload.outbox.path) as db:
+            db.execute("CREATE TABLE copied_outbox AS SELECT * FROM integration_outbox")
+            db.execute("DROP TABLE integration_outbox")
+            db.execute("ALTER TABLE copied_outbox RENAME TO integration_outbox")
+            db.execute("DELETE FROM integration_outbox WHERE rowid=(SELECT max(rowid) FROM integration_outbox)")
+            db.execute("INSERT INTO integration_outbox SELECT * FROM integration_outbox LIMIT 1")
+        with self.assertRaisesRegex(RuntimeError, "invalid event"):
+            workload.run()
+
     def test_event_is_checked_against_audit_after_resume(self):
         self.workload(propagate_events=True).run(max_actions=3)
         checkpoint = self.service.store.restore("qualification:run-1:result:3")

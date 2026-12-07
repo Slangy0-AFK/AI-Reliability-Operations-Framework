@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from ai_reliability.qualification_journal import QualificationJournal
 from ai_reliability.resource_supervisor import (
-    ResourceSample, ResourceStop, ResourceSupervisor, _Process,
+    ResourceSample, ResourceStop, ResourceSupervisor, _Process, _processes,
 )
 
 
@@ -18,6 +18,22 @@ def sample(*, rss=100, cpu=None, memory=1000, disk=1000):
 
 
 class ResourceSupervisorTests(unittest.TestCase):
+    def test_vanished_process_during_proc_read_does_not_stop_sampling(self):
+        current = Path("/proc") / str(os.getpid())
+        vanished = Path("/proc/999999999")
+        stat = (current / "stat").read_text()
+
+        def read(path, *args, **kwargs):
+            if path == vanished / "stat":
+                raise ProcessLookupError("process exited during read")
+            if path == current / "stat":
+                return stat
+            raise AssertionError(f"unexpected path {path}")
+
+        with patch.object(Path, "iterdir", return_value=iter((vanished, current))), \
+             patch.object(Path, "read_text", autospec=True, side_effect=read):
+            self.assertEqual(set(_processes()), {os.getpid()})
+
     def test_summary_covers_samples_between_actions(self):
         supervisor = ResourceSupervisor([1], disk_limits={".": 0})
         with patch.object(supervisor, "_sample", side_effect=[

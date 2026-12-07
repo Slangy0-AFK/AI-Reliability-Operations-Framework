@@ -15,6 +15,10 @@ Caller / existing AI platform
   ├─ EventBus / Metrics / Tracer / HealthRegistry
   ├─ CircuitBreaker / retry
   ├─ shared mathematics / CostMeter / GovernanceLedger
+  ├─ policy-authorized sequential WorkflowRunner
+  ├─ loopback-only read-only dashboard and process resource snapshot
+  ├─ bounded local/API data connectors
+  ├─ simulated hourly EnergyPlanner
   └─ EvaluationRunner / AdapterRegistry
 ```
 
@@ -23,6 +27,19 @@ Caller / existing AI platform
 SQLite is local to one process/host deployment; callers choose paths and backups. Memory entries are append-versioned per key and each value is checksummed. Checkpoints are checksummed JSON. Session state is stored as checksummed JSON. `MemoryStore.context_drift` compares changed top-level keys; it is not semantic model drift analysis. Events are synchronous, in-process dispatch: handler errors propagate and no durability/replay is provided.
 
 Coordination operations use SQLite transactions and conditional state updates. Task dependencies must already exist, preventing forward references and cycles through the public creation method. An agent's registered permission set must cover task requirements before claim. External work is not transactionally coupled with SQLite; callers must make task operations idempotent.
+
+`WorkflowRunner` is a separate, in-process sequential helper: it authorizes each
+step's tool before invoking its action, then records trace durations and
+completion/failure counters. It does not persist workflow state, provide
+rollback, or make external side effects transactional. The dashboard binds to
+IPv4 loopback only and exposes read-only JSON/CSV snapshots; its process resource
+values are cumulative CPU time and peak RSS, not sampled utilization.
+
+`EnergyPlanner` is a local simulation, not an adapter to the inspected
+Self-Sustaining Energy repository. It models hourly renewable-first dispatch,
+grid supply, optional battery charge/discharge, generator limits, unserved
+load, and caller-provided energy costs. It reports its assumptions and marks
+all results simulated; it does not establish facility performance or savings.
 
 ## Extension points
 

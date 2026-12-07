@@ -62,3 +62,81 @@ evidence kind so simulated and real-reported values remain distinguishable.
 ## Cost
 
 `CostRates` takes caller-provided rates per token/resource unit. `Usage` records measured task quantities and success/failure. `CostMeter.record` returns estimated cost according to those inputs; `report` aggregates measurements and `compare(before, after)` reports a difference without asserting savings.
+
+## Data connectors
+
+`ai_reliability.data` provides local CSV/JSON readers, a bounded `SQLiteConnector`
+that accepts read-only parameterized queries, and a bounded UTF-8
+`TextDocumentConnector` for `.txt`, `.md`, and `.rst` files. `JSONAPIConnector`
+performs bounded JSON GET requests only to configured origins; external HTTP,
+redirects, and non-allow-listed origins are rejected. `EventConnector` validates
+imported event records and attaches the supplied source to every event before
+publishing it to the synchronous in-process event bus. These readers do not
+provide database writes, API mutations, durable event delivery, or document
+parsing/indexing.
+
+```python
+from ai_reliability.data import JSONAPIConnector, RecordValidator, SQLiteConnector
+
+rows = SQLiteConnector("./records.sqlite3").read(
+    "SELECT id, status FROM jobs WHERE status = ?", ("complete",)
+)
+api_rows = JSONAPIConnector({"api.example.test"}).read_json(
+    "https://api.example.test/v1/jobs", {"limit": 20}
+)
+validated = RecordValidator(
+    {"id": int, "status": str},
+    required=frozenset({"id", "status"}),
+    unique_by="id",
+).validate(rows + api_rows, provenance="local API and SQLite")
+```
+
+## Sequential workflows
+
+`framework.workflow.run(workflow_id, steps, actor, ...)` runs registered
+`WorkflowStep` actions sequentially. Every tool is authorized by the configured
+policy before its action is called; an unapproved protected tool stops the
+workflow and returns a `failed` result with the failed step and error. The caller
+may pass `approved_tools` only after a trusted human approval. Workflow actions
+are in-process and are not transactional: completed side effects are not rolled
+back if a later step fails. Use `AgentCoordinator` for persisted task ownership,
+dependencies, retries, and timeout recovery.
+
+```python
+from ai_reliability import Actor, WorkflowStep
+
+result = framework.workflow.run(
+    "daily-report",
+    (
+        WorkflowStep("read", "reports.read", lambda context: load_report()),
+        WorkflowStep("summarize", "reports.summarize",
+                     lambda context: summarize(context["read"])),
+    ),
+    Actor("operator"),
+)
+if result.status != "completed":
+    raise RuntimeError(f"{result.failed_step}: {result.error}")
+```
+
+## Local dashboard
+
+`framework.dashboard_server(port=8765)` creates an HTTP server bound only to
+`127.0.0.1`. It provides GET-only `/api/summary`, `/api/health`, `/api/metrics`,
+and `/api/energy` endpoints plus JSON/CSV downloads under `/export/`. Use a
+trusted local environment; the endpoints have no authentication and are not
+intended for exposure beyond loopback. `ResourceSampler` reports cumulative
+process CPU time and peak resident memory when the platform exposes it; these
+are not utilization samples. The dashboard does not run qualification checks or
+collect external facility telemetry.
+
+## Energy dispatch scenarios
+
+`EnergyScenario` accepts ordered timezone-aware intervals with demand, renewable
+generation, grid availability, and caller-supplied tariffs. Optional
+`BatterySystem` and `GeneratorSystem` values configure simple dispatch limits
+and costs. `EnergyPlanner.run` returns an explicitly simulated interval report;
+`evaluate_retrofit` compares scenarios on the same demand, grid, tariffs, and
+timestamps. It reports operating-cost differences separately from unannualized
+capital cost, and never claims measured savings or payback. For assumptions and
+a runnable synthetic example, see
+[examples/energy_scenario.py](../examples/energy_scenario.py).
