@@ -1,0 +1,16 @@
+2026-12-07T02:03:17.813677+00:00 preflight started; bounded retrieval-only test
+2026-12-07T02:04:43.818420+00:00 pinned repositories and saved baseline verified; Stability advisory passed
+2026-12-07T02:04:52.775148+00:00 postgres ready
+2026-12-07T02:05:07.728233+00:00 preflight started; bounded retrieval-only test
+2026-12-07T02:06:08.856294+00:00 pinned repositories and saved baseline verified; Stability advisory passed
+2026-12-07T02:06:10.035324+00:00 postgres ready
+2026-12-07T02:06:18.375898+00:00 action 60002 baseline request verified
+2026-12-07T02:06:18.469090+00:00 action 60002 indexed request verified
+2026-12-07T02:06:18.479312+00:00 action 60002 matched checkpoint persisted
+2026-12-07T02:06:18.589284+00:00 action 60800 indexed request verified
+2026-12-07T02:06:19.630881+00:00 action 60800 baseline request verified
+2026-12-07T02:06:19.641572+00:00 action 60800 matched checkpoint persisted
+2026-12-07T02:06:20.695663+00:00 action 63200 baseline request verified
+2026-12-07T02:06:20.849603+00:00 action 63200 indexed request verified
+2026-12-07T02:06:20.859193+00:00 action 63200 matched checkpoint persisted
+2026-12-07T02:06:26.171348+00:00 comparison completed; speedup 23.319338x; target PASS

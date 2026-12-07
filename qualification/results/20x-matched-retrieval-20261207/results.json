@@ -1,0 +1,357 @@
+{
+  "baseline": {
+    "mean_latency_seconds": 1.0487669150000631,
+    "p50_latency_seconds": 0.9933758730001045,
+    "p95_latency_seconds": 1.1744030029999522,
+    "p99_latency_seconds": 1.1744030029999522,
+    "queries_per_request_second": 0.9535007118335151,
+    "query_count": 3,
+    "rag_service_cpu_seconds": 2.93,
+    "sampled_rag_rss_peak_bytes": 56803328,
+    "total_request_seconds": 3.1463007450001896
+  },
+  "baseline_output_sha256": "3552af4b2e3af6701db4bab818445bd9b4866578e4dd4565fd2895a04dc59ef1",
+  "baseline_run": {
+    "completed_actions": 300000,
+    "journal_sha256": "4c301aa8f8e31f56bafecddd030cb776ad55b5206e34dda5c2a5938e78fb96ba",
+    "memory_records": 599820,
+    "memory_semantic_sha256": "3e651595cbac6a09c4eaf11b0d5479a0c671c0d17172d7a0917987a82f9b6c6b",
+    "run_id": "external-baseline"
+  },
+  "correctness_passed": true,
+  "indexed": {
+    "mean_latency_seconds": 0.044974129666646455,
+    "p50_latency_seconds": 0.03587367499994798,
+    "p95_latency_seconds": 0.0668399880000834,
+    "p99_latency_seconds": 0.0668399880000834,
+    "queries_per_request_second": 22.235005044280296,
+    "query_count": 3,
+    "rag_service_cpu_seconds": 0.02,
+    "sampled_rag_rss_peak_bytes": 55918592,
+    "total_request_seconds": 0.13492238899993936
+  },
+  "indexed_precision_not_lower": true,
+  "mathmesh_audit": {
+    "checked": 6,
+    "status": "PASS"
+  },
+  "measurement_boundary": "Recall governed request wall time, including local HTTP transport, RAG retrieval, extractive generation, citation decision and RAG audit; excludes setup, capacity wait and MathMesh audit delivery",
+  "queries": [
+    {
+      "action": 60002,
+      "baseline": {
+        "action": 60002,
+        "answer": "Synthetic marker 59994: asset asset-59994 is assigned to group group-59994 on 2024-07-19, with identifier record-59994.",
+        "content_precision": 0.25,
+        "content_recall": 1.0,
+        "cpu_seconds": 1.05,
+        "event_id": "240a5fda-c8aa-5920-ab2b-1a47580837d4",
+        "execution": {
+          "generation": "backend",
+          "retrieval": "backend"
+        },
+        "expected": [
+          "Synthetic marker 59994: asset asset-59994 is assigned to group group-59994 on 2024-07-19, with identifier record-59994."
+        ],
+        "latency_seconds": 1.1744030029999522,
+        "mathmesh": {
+          "replayed": false,
+          "row_hash": "3bb764bc05942d98f7cf3635390ab23a0c985c1d748f40fb17011a1dbde361e7",
+          "sequence": 1,
+          "status": "PASS"
+        },
+        "mode": "baseline",
+        "query": "What is the complete recorded statement about synthetic marker 59994?",
+        "reason": "rag",
+        "recovered_from_audit": false,
+        "released": true,
+        "request_id": "b979cc21-54cc-5caa-b872-11e28e768c27",
+        "retrieval_audit_rows": 1,
+        "retrieved_sha256": [
+          "a5b897cebfbc8be05a1c71400960c52a46143d840461393bf5480dbb8acad14c",
+          "49e24704784f6441364603887ef8bbebe4c7417a3a8aec23504726801f6bdcd8",
+          "02bc2d0360a3725e75fc74436eb078cbc37d54eaa57d57f0d837c27edf8e9b40",
+          "d63d070390f93b0de427e23528e73d077a6dd801655a7f281aee97e023f8a048"
+        ],
+        "routed_event": {
+          "action": "memory.search",
+          "correlation_id": "b979cc21-54cc-5caa-b872-11e28e768c27",
+          "event_id": "240a5fda-c8aa-5920-ab2b-1a47580837d4",
+          "occurred_at": "2026-12-07T02:06:16.177405Z",
+          "schema_version": 1,
+          "source": "framework"
+        },
+        "rss_after_bytes": 55971840,
+        "rss_before_bytes": 54149120
+      },
+      "category": "paraphrased",
+      "distance_actions": 2,
+      "expected": "Synthetic marker 59994: asset asset-59994 is assigned to group group-59994 on 2024-07-19, with identifier record-59994.",
+      "indexed": {
+        "action": 60002,
+        "answer": "Synthetic marker 59994: asset asset-59994 is assigned to group group-59994 on 2024-07-19, with identifier record-59994.",
+        "content_precision": 1.0,
+        "content_recall": 1.0,
+        "cpu_seconds": 0.01,
+        "event_id": "2b4a569e-e686-56ed-9b0c-213eed3f9131",
+        "execution": {
+          "generation": "backend",
+          "retrieval": "backend"
+        },
+        "expected": [
+          "Synthetic marker 59994: asset asset-59994 is assigned to group group-59994 on 2024-07-19, with identifier record-59994."
+        ],
+        "latency_seconds": 0.03587367499994798,
+        "mathmesh": {
+          "replayed": false,
+          "row_hash": "ca7b135f1558858af00ed361c962e934d25b3cdee1c700e8c7fda1b6914df7d7",
+          "sequence": 2,
+          "status": "PASS"
+        },
+        "mode": "indexed",
+        "query": "What is the complete recorded statement about synthetic marker 59994?",
+        "reason": "rag",
+        "recovered_from_audit": false,
+        "released": true,
+        "request_id": "33316cbf-c3b1-5cdc-bcb4-e7a4c2cf9951",
+        "retrieval_audit_rows": 1,
+        "retrieved_sha256": [
+          "a5b897cebfbc8be05a1c71400960c52a46143d840461393bf5480dbb8acad14c"
+        ],
+        "routed_event": {
+          "action": "memory.search",
+          "correlation_id": "33316cbf-c3b1-5cdc-bcb4-e7a4c2cf9951",
+          "event_id": "2b4a569e-e686-56ed-9b0c-213eed3f9131",
+          "occurred_at": "2026-12-07T02:06:18.377505Z",
+          "schema_version": 1,
+          "source": "framework"
+        },
+        "rss_after_bytes": 55132160,
+        "rss_before_bytes": 54214656
+      },
+      "query": "What is the complete recorded statement about synthetic marker 59994?"
+    },
+    {
+      "action": 60800,
+      "baseline": {
+        "action": 60800,
+        "answer": "Synthetic marker 59794: asset asset-59794 is assigned to group group-59794 on 2020-11-15, with identifier record-59794.",
+        "content_precision": 0.25,
+        "content_recall": 1.0,
+        "cpu_seconds": 0.92,
+        "event_id": "b965ed4e-e05e-5b37-850e-7dca67a166d0",
+        "execution": {
+          "generation": "backend",
+          "retrieval": "backend"
+        },
+        "expected": [
+          "Synthetic marker 59794: asset asset-59794 is assigned to group group-59794 on 2020-11-15, with identifier record-59794."
+        ],
+        "latency_seconds": 0.9785218690001329,
+        "mathmesh": {
+          "replayed": false,
+          "row_hash": "f3f83c08722c7c7052c5b4b549177a8fa27401c921e7107ed63e3bac34c684fc",
+          "sequence": 4,
+          "status": "PASS"
+        },
+        "mode": "baseline",
+        "query": "What is the complete recorded statement about synthetic marker 59794?",
+        "reason": "rag",
+        "recovered_from_audit": false,
+        "released": true,
+        "request_id": "4b412b61-8217-5c20-9dbd-d47d5068457e",
+        "retrieval_audit_rows": 1,
+        "retrieved_sha256": [
+          "236cfb5e972ac39d7335608bb1c65a64697dcb112710366dc76033a89a1dcccc",
+          "49e24704784f6441364603887ef8bbebe4c7417a3a8aec23504726801f6bdcd8",
+          "02bc2d0360a3725e75fc74436eb078cbc37d54eaa57d57f0d837c27edf8e9b40",
+          "d63d070390f93b0de427e23528e73d077a6dd801655a7f281aee97e023f8a048"
+        ],
+        "routed_event": {
+          "action": "memory.search",
+          "correlation_id": "4b412b61-8217-5c20-9dbd-d47d5068457e",
+          "event_id": "b965ed4e-e05e-5b37-850e-7dca67a166d0",
+          "occurred_at": "2026-12-07T02:06:18.591086Z",
+          "schema_version": 1,
+          "source": "framework"
+        },
+        "rss_after_bytes": 55681024,
+        "rss_before_bytes": 55971840
+      },
+      "category": "paraphrased",
+      "distance_actions": 1000,
+      "expected": "Synthetic marker 59794: asset asset-59794 is assigned to group group-59794 on 2020-11-15, with identifier record-59794.",
+      "indexed": {
+        "action": 60800,
+        "answer": "Synthetic marker 59794: asset asset-59794 is assigned to group group-59794 on 2020-11-15, with identifier record-59794.",
+        "content_precision": 1.0,
+        "content_recall": 1.0,
+        "cpu_seconds": 0.01,
+        "event_id": "8f1d9345-fd3c-5d01-9e9f-f7496de58fae",
+        "execution": {
+          "generation": "backend",
+          "retrieval": "backend"
+        },
+        "expected": [
+          "Synthetic marker 59794: asset asset-59794 is assigned to group group-59794 on 2020-11-15, with identifier record-59794."
+        ],
+        "latency_seconds": 0.03220872599990798,
+        "mathmesh": {
+          "replayed": false,
+          "row_hash": "8a674c422d760b3f0fea5f41b14eaeb26603f09400b47df96d41205640f5e8ab",
+          "sequence": 3,
+          "status": "PASS"
+        },
+        "mode": "indexed",
+        "query": "What is the complete recorded statement about synthetic marker 59794?",
+        "reason": "rag",
+        "recovered_from_audit": false,
+        "released": true,
+        "request_id": "dc310400-66cb-5297-9b59-f595d40bd637",
+        "retrieval_audit_rows": 1,
+        "retrieved_sha256": [
+          "236cfb5e972ac39d7335608bb1c65a64697dcb112710366dc76033a89a1dcccc"
+        ],
+        "routed_event": {
+          "action": "memory.search",
+          "correlation_id": "dc310400-66cb-5297-9b59-f595d40bd637",
+          "event_id": "8f1d9345-fd3c-5d01-9e9f-f7496de58fae",
+          "occurred_at": "2026-12-07T02:06:18.486564Z",
+          "schema_version": 1,
+          "source": "framework"
+        },
+        "rss_after_bytes": 55132160,
+        "rss_before_bytes": 55132160
+      },
+      "query": "What is the complete recorded statement about synthetic marker 59794?"
+    },
+    {
+      "action": 63200,
+      "baseline": {
+        "action": 63200,
+        "answer": "Synthetic marker 59194: asset asset-59194 is assigned to group group-59194 on 2022-11-03, with identifier record-59194.",
+        "content_precision": 0.25,
+        "content_recall": 1.0,
+        "cpu_seconds": 0.96,
+        "event_id": "6ea383ab-011c-5500-8261-ed1c4d4a8a83",
+        "execution": {
+          "generation": "backend",
+          "retrieval": "backend"
+        },
+        "expected": [
+          "Synthetic marker 59194: asset asset-59194 is assigned to group group-59194 on 2022-11-03, with identifier record-59194."
+        ],
+        "latency_seconds": 0.9933758730001045,
+        "mathmesh": {
+          "replayed": false,
+          "row_hash": "b5fa887254144116352bd1dd3b88dbd57046809f9e8eb22e5fb30c825df90969",
+          "sequence": 5,
+          "status": "PASS"
+        },
+        "mode": "baseline",
+        "query": "What is the complete recorded statement about synthetic marker 59194?",
+        "reason": "rag",
+        "recovered_from_audit": false,
+        "released": true,
+        "request_id": "89e5a43a-fa99-5a94-9fdd-740396a42c4a",
+        "retrieval_audit_rows": 1,
+        "retrieved_sha256": [
+          "1460be7bfc8e4f91fea61be2c688b52283f9ee80eccd1030b7ed81da6c87ce3e",
+          "49e24704784f6441364603887ef8bbebe4c7417a3a8aec23504726801f6bdcd8",
+          "02bc2d0360a3725e75fc74436eb078cbc37d54eaa57d57f0d837c27edf8e9b40",
+          "d63d070390f93b0de427e23528e73d077a6dd801655a7f281aee97e023f8a048"
+        ],
+        "routed_event": {
+          "action": "memory.search",
+          "correlation_id": "89e5a43a-fa99-5a94-9fdd-740396a42c4a",
+          "event_id": "6ea383ab-011c-5500-8261-ed1c4d4a8a83",
+          "occurred_at": "2026-12-07T02:06:19.648806Z",
+          "schema_version": 1,
+          "source": "framework"
+        },
+        "rss_after_bytes": 56803328,
+        "rss_before_bytes": 55681024
+      },
+      "category": "paraphrased",
+      "distance_actions": 4000,
+      "expected": "Synthetic marker 59194: asset asset-59194 is assigned to group group-59194 on 2022-11-03, with identifier record-59194.",
+      "indexed": {
+        "action": 63200,
+        "answer": "Synthetic marker 59194: asset asset-59194 is assigned to group group-59194 on 2022-11-03, with identifier record-59194.",
+        "content_precision": 1.0,
+        "content_recall": 1.0,
+        "cpu_seconds": 0.0,
+        "event_id": "71f82ad6-8395-545c-a242-d24ca13acb01",
+        "execution": {
+          "generation": "backend",
+          "retrieval": "backend"
+        },
+        "expected": [
+          "Synthetic marker 59194: asset asset-59194 is assigned to group group-59194 on 2022-11-03, with identifier record-59194."
+        ],
+        "latency_seconds": 0.0668399880000834,
+        "mathmesh": {
+          "replayed": false,
+          "row_hash": "b4d375b244330a45c39d4444c0939428ebae6d354e3a240ba71991ffee105df2",
+          "sequence": 6,
+          "status": "PASS"
+        },
+        "mode": "indexed",
+        "query": "What is the complete recorded statement about synthetic marker 59194?",
+        "reason": "rag",
+        "recovered_from_audit": false,
+        "released": true,
+        "request_id": "ec8f2cf8-d317-5e07-9c87-b75e73191566",
+        "retrieval_audit_rows": 1,
+        "retrieved_sha256": [
+          "1460be7bfc8e4f91fea61be2c688b52283f9ee80eccd1030b7ed81da6c87ce3e"
+        ],
+        "routed_event": {
+          "action": "memory.search",
+          "correlation_id": "ec8f2cf8-d317-5e07-9c87-b75e73191566",
+          "event_id": "71f82ad6-8395-545c-a242-d24ca13acb01",
+          "occurred_at": "2026-12-07T02:06:20.696997Z",
+          "schema_version": 1,
+          "source": "framework"
+        },
+        "rss_after_bytes": 55918592,
+        "rss_before_bytes": 55132160
+      },
+      "query": "What is the complete recorded statement about synthetic marker 59194?"
+    }
+  ],
+  "resource_summary": {
+    "breach": null,
+    "limits_are_sampled_not_hard_host_isolation": true,
+    "minimum_disk_free_bytes": 9719689216,
+    "minimum_host_available_bytes": 4749041664,
+    "peak_process_tree_rss_bytes": 320643072,
+    "process_tree_cpu_seconds": 3.12,
+    "sample_count": 23,
+    "sample_interval_seconds": 0.2
+  },
+  "revisions": {
+    "framework": "13b0ab7552d6999c314b592484cdcdf522fdb254",
+    "mathmesh": "00833bf79f7ad48672b1494f9723b2bd112f26f7",
+    "rag": "0483e0fcfcdd348a3102857a65e495b5b697d6e8",
+    "recall": "8a6222426722a589e53643275e6b8df5f9ae61b2",
+    "stability": "9e7a254ee9607b23ae35b756110d3713ad0dac45"
+  },
+  "same_boot_id": false,
+  "same_hardware_descriptor": true,
+  "scope": "three real paraphrased synthetic fact retrievals against the saved 300K memory snapshot",
+  "speedup": 23.319337645300692,
+  "stability": {
+    "advice_applied": false,
+    "recommendation": {
+      "buffer_window": 3,
+      "parallel_tasks": 2,
+      "task_size": 3
+    },
+    "script_sha256": "4720c2b37871365ad36dc97981610eef7719d9943db62b931d29024216a1cbd1",
+    "status": "PASS"
+  },
+  "status": "PASS",
+  "target_20x_achieved": true,
+  "target_speedup": 20.0
+}

@@ -1,0 +1,172 @@
+import json
+import hashlib
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from uuid import NAMESPACE_URL, uuid5
+from unittest.mock import patch
+
+from qualification.run_matched_retrieval_test import (
+    RUN_ID,
+    _execute_side,
+    _make_event,
+    _copy_report_checkpoints,
+    compare_results,
+)
+
+
+class MatchedRetrievalPerformanceTests(unittest.TestCase):
+    def setUp(self):
+        self.queries = [
+            {"action": action, "query": f"query {action}", "expected": [f"fact {action}"]}
+            for action in (60002, 60800, 63200)
+        ]
+        self.progress = {"items": {}}
+        for query in self.queries:
+            action = str(query["action"])
+            self.progress["items"][action] = {
+                "query": query["query"],
+                "expected": query["expected"],
+                "complete": True,
+                "baseline": {"result": self.result(query, "baseline", 0.4, 0.5)},
+                "indexed": {"result": self.result(query, "indexed", 0.02, 0.025)},
+            }
+
+    @staticmethod
+    def result(query, mode, latency, cpu):
+        return {
+            "mode": mode,
+            "action": query["action"],
+            "query": query["query"],
+            "expected": query["expected"],
+            "answer": query["expected"][0],
+            "released": True,
+            "execution": {"retrieval": "backend", "generation": "backend"},
+            "content_recall": 1.0,
+            "content_precision": 1.0,
+            "latency_seconds": latency,
+            "cpu_seconds": cpu,
+            "rss_before_bytes": 100,
+            "rss_after_bytes": 120,
+            "recovered_from_audit": False,
+        }
+
+    def test_speedup_requires_matching_answers_and_non_regressed_precision(self):
+        result = compare_results(self.queries, self.progress)
+        self.assertAlmostEqual(result["speedup"], 20.0)
+        self.assertTrue(result["correctness_passed"])
+        self.assertTrue(result["indexed_precision_not_lower"])
+        self.assertEqual(result["status"], "PASS")
+
+        self.progress["items"]["60800"]["indexed"]["result"]["answer"] = "wrong"
+        result = compare_results(self.queries, self.progress)
+        self.assertFalse(result["correctness_passed"])
+        self.assertFalse(result["target_20x_achieved"])
+        self.assertEqual(result["status"], "FAIL")
+
+        self.progress["items"]["60800"]["indexed"]["result"]["answer"] = "fact 60800"
+        self.progress["items"]["60800"]["indexed"]["result"]["content_precision"] = 0.5
+        result = compare_results(self.queries, self.progress)
+        self.assertFalse(result["indexed_precision_not_lower"])
+        self.assertFalse(result["target_20x_achieved"])
+
+    def test_completed_pair_checkpoints_are_idempotent_and_chained(self):
+        progress = {"items": self.progress["items"]}
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            _copy_report_checkpoints(progress, output)
+            _copy_report_checkpoints(progress, output)
+            path = output / "checkpoints.jsonl"
+            records = [json.loads(line) for line in path.read_text().splitlines()]
+            self.assertEqual(len(records), 3)
+            self.assertEqual(records[0]["previous_sha256"], "0" * 64)
+            self.assertEqual(records[1]["previous_sha256"], records[0]["checkpoint_sha256"])
+            self.assertEqual(records[2]["previous_sha256"], records[1]["checkpoint_sha256"])
+
+            records[0]["answers_match"] = False
+            path.write_text("\n".join(json.dumps(item) for item in records) + "\n")
+            with self.assertRaisesRegex(RuntimeError, "checksum failed"):
+                _copy_report_checkpoints(progress, output)
+
+    def test_restart_retries_only_an_unmeasured_audited_request(self):
+        query = self.queries[0]
+        old_request = "request-before-interruption"
+        old_event = _make_event("baseline", query["action"], old_request)
+        side = {
+            "intent": {"request_id": old_request, "event": old_event},
+            "result": {"latency_seconds": None},
+        }
+        progress = {"items": {str(query["action"]): {"baseline": side}}}
+        expected_digest = hashlib.sha256(query["expected"][0].encode()).hexdigest()
+        calls = []
+
+        def audit(state_dir, mode, request_id, agent_id, event):
+            calls.append(request_id)
+            if len(calls) == 1:
+                return {"orphaned": True}
+            if len(calls) == 2:
+                return None
+            return {
+                "answer": query["expected"][0],
+                "released": True,
+                "execution": {"retrieval": "backend", "generation": "backend"},
+                "synthetic_retrieval_sha256": [expected_digest],
+                "event": event,
+                "reason": "rag",
+            }
+
+        class Adapter:
+            @staticmethod
+            def health():
+                return {"status": "PASS"}
+
+            @staticmethod
+            def govern_query(*args, **kwargs):
+                return {
+                    "answer": query["expected"][0],
+                    "response_metadata": {"released": True},
+                }
+
+        class MathMesh:
+            @staticmethod
+            def record_integration_event(event, _description):
+                return {
+                    "status": "PASS",
+                    "response": {
+                        "ok": True, "event_id": event["event_id"], "seq": 1,
+                        "rowHash": "a" * 64, "replayed": False,
+                    },
+                }
+
+        class Sampler:
+            breach = None
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("qualification.run_matched_retrieval_test._audit_decision", side_effect=audit), \
+             patch("qualification.run_matched_retrieval_test._check_capacity"), \
+             patch("qualification.run_matched_retrieval_test._proc_usage",
+                   side_effect=({"cpu_microseconds": 1, "rss_bytes": 100},
+                                {"cpu_microseconds": 3, "rss_bytes": 120})), \
+             patch.dict(os.environ, {}, clear=True):
+            result = _execute_side(
+                mode="baseline", action=query["action"], query=query, progress=progress,
+                key=b"k" * 48, progress_path=Path(directory) / "progress.json",
+                state_dir=Path(directory), adapter=Adapter(), mathmesh=MathMesh(),
+                mathmesh_url="http://127.0.0.1", mathmesh_token="token",
+                service_pid=123, sampler=Sampler(),
+            )
+
+        self.assertEqual(len(side["unmeasured_attempts"]), 1)
+        self.assertEqual(side["unmeasured_attempts"][0], old_request)
+        expected_request = str(uuid5(
+            NAMESPACE_URL, f"{RUN_ID}:baseline:{query['action']}:request:1",
+        ))
+        self.assertEqual(result["request_id"], expected_request)
+        self.assertEqual(result["request_id"], calls[-1])
+        self.assertGreaterEqual(result["latency_seconds"], 0)
+        self.assertEqual(result["mathmesh"]["status"], "PASS")
+
+
+if __name__ == "__main__":
+    unittest.main()
