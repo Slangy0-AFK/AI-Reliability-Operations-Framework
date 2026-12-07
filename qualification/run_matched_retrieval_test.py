@@ -175,18 +175,26 @@ class ResourceSampler:
     def __init__(self, state_dir: Path, roots: list[int]) -> None:
         self.state_dir = state_dir
         self.roots = roots
+        self.roots_lock = threading.Lock()
         self.samples: list[dict[str, int]] = []
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._sample, daemon=True)
         self.breach: str | None = None
         self.guard_events: list[dict[str, Any]] = []
 
+    def add_root(self, pid: int) -> None:
+        with self.roots_lock:
+            if pid not in self.roots:
+                self.roots.append(pid)
+
     def _sample(self) -> None:
         while not self.stop_event.is_set():
             try:
                 available = _memory_available_bytes()
                 free = shutil.disk_usage(self.state_dir).free
-                usage = _proc_usage(self.roots)
+                with self.roots_lock:
+                    roots = list(self.roots)
+                usage = _proc_usage(roots)
                 sample = {
                     "timestamp_ns": time.time_ns(),
                     "host_available_bytes": available,
@@ -849,7 +857,7 @@ def _start_mathmesh(settings: dict[str, Any], source: Path,
 def _start_rag(mode: str, settings: dict[str, Any], state_dir: Path,
                memory_copy: Path, python: Path, framework: Path,
                recall: Path, rag: Path, zeta: Path, model: Path,
-               credit_target: int) -> tuple[subprocess.Popen, Any, Any]:
+               credit_target: int, sampler: ResourceSampler) -> tuple[subprocess.Popen, Any, Any]:
     port = settings["rag_ports"][mode]
     environment = {
         **os.environ,
@@ -882,10 +890,14 @@ def _start_rag(mode: str, settings: dict[str, Any], state_dir: Path,
          "--port", str(port), "--no-access-log"],
         cwd=state_dir / mode, env=environment, stdout=log, stderr=subprocess.STDOUT,
     )
+    sampler.add_root(process.pid)
     base = f"http://127.0.0.1:{port}"
     try:
-        deadline = time.monotonic() + 45
+        deadline = time.monotonic() + 180
         while time.monotonic() < deadline:
+            _check_capacity(state_dir)
+            if sampler.breach:
+                raise RuntimeError(sampler.breach)
             if process.poll() is not None:
                 raise RuntimeError(f"pinned RAG service ({mode}) exited during startup")
             try:
@@ -915,7 +927,10 @@ def _start_rag(mode: str, settings: dict[str, Any], state_dir: Path,
         return process, log, adapter
     except BaseException:
         process.terminate()
-        process.wait(timeout=10)
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
         log.close()
         raise
 
@@ -1418,6 +1433,8 @@ def _render_report(result: dict[str, Any], metadata: dict[str, Any]) -> str:
   {result['focused_tests']['skipped']} skipped via
   `{result['focused_tests']['command']}`; log: `{result['focused_tests']['log']}`.
 - **Runner commit:** `{result['benchmark_code_commit']}`.
+- **Restart state:** resumed `{result['resumed_from_progress']}`; previously
+  completed matched pairs: {result['completed_pairs_before_run']}.
 - **Coverage:** {json.dumps(result['category_counts'], sort_keys=True)}; distances by action count:
   {json.dumps(result['distance_action_counts'], sort_keys=True)}.
 - The trace spans target/anchor locations, ten distances from 2 to 299,000 actions,
@@ -1602,8 +1619,17 @@ def main() -> None:
     settings, _ = _settings_path(state_dir, revisions)
     progress_key = _private_bytes(state_dir / "progress.key", length=48)
     progress_path = state_dir / "progress.json"
+    resumed_from_progress = progress_path.exists()
     progress = _load_progress(progress_path, progress_key, revisions, baseline_digest)
     progress.setdefault("items", {})
+    completed_pairs_before_run = sum(
+        bool(item.get("complete")) for item in progress["items"].values()
+    )
+    if resumed_from_progress:
+        _log(
+            log_path,
+            f"resuming persistent state; previously completed matched pairs: {completed_pairs_before_run}",
+        )
     _persist_progress(progress_path, progress_key, progress)
     _copy_report_checkpoints(progress, output_dir)
 
@@ -1663,19 +1689,19 @@ def main() -> None:
         os.environ["RECALL_ALLOW_REMOTE_AUDIT_WRITES"] = "1"
         mathmesh = MathMeshAdapter(repositories["mathmesh"])
 
+        monitor = ResourceSampler(state_dir, [pg_pid, math_pid])
+        monitor.start()
         services: dict[str, tuple[int, Any, Any]] = {}
         for mode, data_copy in (("baseline", baseline_copy), ("indexed", indexed_copy)):
             process, log, adapter = _start_rag(
                 mode, settings, state_dir, data_copy, python, framework,
                 repositories["recall"], repositories["rag"], zeta, model_directory,
-                len(queries),
+                len(queries), monitor,
             )
             processes.append(process)
             logs.append(log)
             services[mode] = process.pid, log, adapter
 
-        monitor = ResourceSampler(state_dir, [pg_pid, math_pid] + [item[0] for item in services.values()])
-        monitor.start()
         for index, query in enumerate(queries):
             _check_capacity(state_dir)
             if monitor.breach:
@@ -1770,6 +1796,8 @@ def main() -> None:
             "baseline": machine_baseline, "expanded_test": machine_current,
         }
         result["benchmark_run_id"] = RUN_ID
+        result["resumed_from_progress"] = resumed_from_progress
+        result["completed_pairs_before_run"] = completed_pairs_before_run
         result["revisions"] = revisions
         result["model_artifact_sha256"] = _sha256_file(model_directory / "model.safetensors")
         result["benchmark_code_commit"] = args.benchmark_code_commit
@@ -1797,9 +1825,15 @@ def main() -> None:
         }, indent=2))
         if result["status"] != "PASS":
             raise SystemExit(2)
+    except BaseException as error:
+        _log(log_path, f"benchmark interrupted: {type(error).__name__}: {error}")
+        raise
     finally:
         if monitor is not None:
-            monitor.stop()
+            resource_summary = monitor.stop()
+            progress["last_resource_summary"] = resource_summary
+            _persist_progress(progress_path, progress_key, progress)
+            _log(log_path, f"resource summary at interruption: {json.dumps(resource_summary, sort_keys=True)}")
         for process in reversed(processes):
             if process.poll() is None:
                 process.terminate()
