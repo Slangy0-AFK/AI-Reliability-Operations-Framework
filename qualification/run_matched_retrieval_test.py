@@ -6,13 +6,17 @@ import fcntl
 import hashlib
 import hmac
 import json
+import math
 import os
 import platform
+import random
+import re
 import secrets
 import shutil
 import socket
 import sqlite3
 import stat
+import statistics
 import subprocess
 import sys
 import tarfile
@@ -21,17 +25,24 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 
 POSTGRES_IMAGE = "postgres@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d"
-QUERY_ACTIONS = (60002, 60800, 63200)
+QUERY_COUNT = 90
+QUERY_CATEGORIES = (
+    "exact", "paraphrased", "multi-fact", "relationship", "date",
+    "distractor", "updated-fact", "conflicting-fact", "negative-control",
+)
+QUERY_DISTANCES = (2, 1000, 4000, 8000, 16000, 32000, 64000, 100000, 200000, 299000)
+ABSTENTION_ANSWER = "I cannot answer from the supplied sources."
 MIN_FREE_BYTES = 2 * 1024**3
 MIN_AVAILABLE_BYTES = 2 * 1024**3
 MAX_TREE_RSS_BYTES = 1536 * 1024**2
-RUN_ID = "matched-retrieval-20x-20261207"
+RUN_ID = "matched-retrieval-expanded-90-20261207"
 ZERO_HASH = "0" * 64
 
 
@@ -165,6 +176,7 @@ class ResourceSampler:
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._sample, daemon=True)
         self.breach: str | None = None
+        self.guard_events: list[dict[str, Any]] = []
 
     def _sample(self) -> None:
         while not self.stop_event.is_set():
@@ -181,13 +193,21 @@ class ResourceSampler:
                 }
                 self.samples.append(sample)
                 if available < MIN_AVAILABLE_BYTES:
-                    self.breach = "available-memory safety threshold reached"
+                    reason = "available-memory safety threshold reached"
                 elif free < MIN_FREE_BYTES:
-                    self.breach = "free-disk safety threshold reached"
+                    reason = "free-disk safety threshold reached"
                 elif usage["rss_bytes"] > MAX_TREE_RSS_BYTES:
-                    self.breach = "sampled process-tree RSS safety threshold reached"
+                    reason = "sampled process-tree RSS safety threshold reached"
+                else:
+                    reason = None
+                if reason is not None and reason != self.breach:
+                    self.guard_events.append({"timestamp_ns": sample["timestamp_ns"], "reason": reason})
+                    self.breach = reason
             except (OSError, RuntimeError) as error:
-                self.breach = type(error).__name__
+                reason = type(error).__name__
+                if reason != self.breach:
+                    self.guard_events.append({"timestamp_ns": time.time_ns(), "reason": reason})
+                    self.breach = reason
             self.stop_event.wait(0.2)
 
     def start(self) -> None:
@@ -210,6 +230,7 @@ class ResourceSampler:
             "sample_interval_seconds": 0.2,
             "limits_are_sampled_not_hard_host_isolation": True,
             "breach": self.breach,
+            "guard_events": self.guard_events,
         }
 
 
@@ -381,7 +402,10 @@ def _verify_baseline_journal(state: Path, output: dict[str, Any]) -> dict[str, A
             raise RuntimeError("stored baseline memory record count is unexpected")
         if db.execute("SELECT COUNT(*) FROM memory_search_fts_v1").fetchone()[0] != 599_820:
             raise RuntimeError("stored baseline FTS index is incomplete")
-    for action in QUERY_ACTIONS:
+    retrievals = output["grounded_retrieval_report"]["retrievals"]
+    if len(retrievals) != QUERY_COUNT:
+        raise RuntimeError("baseline journal must authenticate all 90 retrieval trace entries")
+    for action in (item["action"] for item in retrievals):
         name = f"qualification:{run_id}:result:{action}"
         with sqlite3.connect(mem_uri, uri=True) as db:
             row = db.execute("SELECT payload,checksum FROM checkpoints WHERE name=?", (name,)).fetchone()
@@ -393,6 +417,16 @@ def _verify_baseline_journal(state: Path, output: dict[str, Any]) -> dict[str, A
         "journal_sha256": _sha256_file(state / "journal.sqlite3"),
         "memory_sha256": _sha256_file(state / "memory.sqlite3"),
     }
+
+
+def _fact_statements(value: str) -> list[str]:
+    statements = [part.strip() for part in re.split(
+        r"(?<=\.)\s+(?=Synthetic marker \d+:)", value.strip(),
+    ) if part.strip()]
+    if not statements or any(not re.fullmatch(r"Synthetic marker \d+: .+\.", part)
+                             for part in statements):
+        raise ValueError("expected fact text does not match the stored synthetic record format")
+    return statements
 
 
 def _load_baseline_queries(output_path: Path, state: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -408,37 +442,106 @@ def _load_baseline_queries(output_path: Path, state: Path) -> tuple[dict[str, An
             or report.get("latency_scope") !=
             "client governed request only; excludes capacity wait, verification and audit delivery"):
         raise RuntimeError("the saved baseline is not a complete successful retrieval measurement")
-    journal = _verify_baseline_journal(state, output)
-    records = {item.get("action"): item for item in report.get("retrievals", [])}
-    if len(records) != 90:
-        raise RuntimeError("the saved baseline retrieval trace must contain all 90 planned queries")
+    _verify_baseline_journal(state, output)
+    rows = report.get("retrievals", [])
+    records = {item.get("action"): item for item in rows}
+    if len(records) != QUERY_COUNT or len(rows) != QUERY_COUNT:
+        raise RuntimeError("saved baseline must contain all 90 distinct retrieval queries")
+    categories = Counter(item.get("category") for item in rows)
+    distances = Counter(item.get("distance_actions") for item in rows)
+    category_distances = {(item.get("category"), item.get("distance_actions")) for item in rows}
+    if (categories != Counter({category: 10 for category in QUERY_CATEGORIES})
+            or distances != Counter({distance: 9 for distance in QUERY_DISTANCES})
+            or len(category_distances) != QUERY_COUNT):
+        raise RuntimeError("saved trace does not cover the expected category/distance matrix")
+
     queries = []
-    with sqlite3.connect((state / "memory.sqlite3").resolve().as_uri() + "?mode=ro", uri=True) as db:
-        for action in QUERY_ACTIONS:
-            item = records.get(action)
-            if (not isinstance(item, dict) or item.get("category") != "paraphrased"
-                    or item.get("outcome") != "correct" or item.get("released") is not True
+    memory_uri = (state / "memory.sqlite3").resolve().as_uri() + "?mode=ro"
+    with sqlite3.connect(memory_uri, uri=True) as db:
+        for item in sorted(rows, key=lambda value: value["action"]):
+            action = item["action"]
+            expected = item.get("expected")
+            evidence = item.get("retrieval_evidence")
+            if (type(action) is not int or item.get("outcome") != "correct"
+                    or item.get("released") is not True
                     or item.get("execution") != {"retrieval": "backend", "generation": "backend"}
-                    or item.get("distance_actions") not in (2, 1000, 4000)
-                    or not isinstance(item.get("expected"), list) or len(item["expected"]) != 1
-                    or item.get("answer") != item["expected"][0]):
-                raise RuntimeError(f"saved baseline query {action} is not a valid single-fact sample")
-            target = item.get("target_step")
-            if type(target) is not int:
-                raise RuntimeError(f"saved baseline query {action} has no target record")
-            row = db.execute(
-                "SELECT value,checksum FROM memories WHERE key=? AND version=1",
-                (f"item-{target}",),
-            ).fetchone()
-            if (row is None or row[0] != item["expected"][0]
-                    or hashlib.sha256(row[0].encode("utf-8")).hexdigest() != row[1]):
-                raise RuntimeError(f"saved baseline query {action} does not match stored memory")
+                    or type(item.get("distance_actions")) is not int
+                    or item.get("distance_kind") not in ("target", "anchor")
+                    or not isinstance(item.get("query"), str)
+                    or not isinstance(expected, list)
+                    or not all(isinstance(value, str) for value in expected)
+                    or not isinstance(evidence, dict)):
+                raise RuntimeError(f"saved baseline query {action} has invalid retrieval metadata")
+            if expected:
+                fact_variants = [_fact_statements(value) for value in expected]
+                if (item.get("answer") not in expected
+                        or len({frozenset(variant) for variant in fact_variants}) != 1):
+                    raise RuntimeError(f"saved baseline query {action} has inconsistent answer facts")
+                for fact in fact_variants[0]:
+                    marker = re.match(r"Synthetic marker (\d+):", fact)
+                    if marker is None:
+                        raise RuntimeError(f"saved baseline query {action} has an invalid fact marker")
+                    row = db.execute(
+                        "SELECT value,checksum FROM memories WHERE key=? AND value=? "
+                        "ORDER BY version DESC LIMIT 1",
+                        (f"item-{marker.group(1)}", fact),
+                    ).fetchone()
+                    if (row is None or hashlib.sha256(row[0].encode("utf-8")).hexdigest() != row[1]):
+                        raise RuntimeError(f"saved baseline query {action} fact is absent or corrupt")
+                expected_facts = fact_variants[0]
+                expected_retrieval = sorted({
+                    hashlib.sha256(fact.encode("utf-8")).hexdigest()
+                    for fact in expected_facts
+                })
+                if item["category"] == "conflicting-fact":
+                    baseline_chunks = evidence.get("chunk_sha256")
+                    relevant_count = evidence.get("relevant_content_count")
+                    if (not isinstance(baseline_chunks, list)
+                            or len(set(baseline_chunks)) != relevant_count
+                            or evidence.get("matching_content_count") != relevant_count):
+                        raise RuntimeError(
+                            f"saved conflict query {action} lacks verified source-set evidence"
+                        )
+                    expected_retrieval = sorted(set(baseline_chunks))
+            else:
+                absent = re.search(r"\babsent-(\d+)\b", item["query"])
+                if (item.get("category") != "negative-control" or absent is None
+                        or item.get("answer") != ABSTENTION_ANSWER
+                        or evidence.get("chunk_sha256") != []):
+                    raise RuntimeError(f"saved baseline negative control {action} lacks an abstention")
+                expected_facts = []
+                expected_retrieval = []
+            baseline_chunks = set(evidence.get("chunk_sha256", []))
+            relevant_chunks = set(expected_retrieval)
+            calculated_precision = (
+                len(baseline_chunks & relevant_chunks) / len(baseline_chunks)
+                if baseline_chunks else (0.0 if relevant_chunks else None)
+            )
+            calculated_recall = (
+                len(baseline_chunks & relevant_chunks) / len(relevant_chunks)
+                if relevant_chunks else None
+            )
+            if (evidence.get("content_precision") != calculated_precision
+                    or evidence.get("content_recall") != calculated_recall):
+                raise RuntimeError(f"saved baseline query {action} retrieval metrics do not reconcile")
             queries.append({
-                key: item[key] for key in (
-                    "action", "category", "distance_actions", "distance_steps", "distance_kind",
-                    "query", "expected", "answer", "retrieval_latency_seconds", "retrieval_evidence",
-                )
-            } | {"target_step": target})
+                "action": action,
+                "category": item["category"],
+                "distance_actions": item["distance_actions"],
+                "distance_steps": item.get("distance_steps"),
+                "distance_kind": item["distance_kind"],
+                "query": item["query"],
+                "expected": expected,
+                "expected_facts": expected_facts,
+                "expected_retrieval_sha256": expected_retrieval,
+                "relevant_content_count": len(expected_retrieval),
+                "answer": item["answer"],
+                "answer_kind": "expected_abstention" if not expected else "supported",
+                "retrieval_latency_seconds": item.get("retrieval_latency_seconds"),
+                "retrieval_evidence": evidence,
+                "target_step": item.get("target_step"),
+                "outdated_answer": item.get("outdated_answer"),
+            })
     return output, queries
 
 
@@ -471,6 +574,15 @@ def _persist_progress(path: Path, key: bytes, progress: dict[str, Any]) -> None:
     _atomic_json(path, _semantic_checkpoint(key, progress))
 
 
+def _answer_is_correct(answer: Any, expected: list[str], released: bool,
+                       content_recall: float | None) -> bool:
+    if not released or not isinstance(answer, str):
+        return False
+    if expected:
+        return answer in expected and content_recall == 1.0
+    return answer == ABSTENTION_ANSWER
+
+
 def _copy_report_checkpoints(progress: dict[str, Any], output_dir: Path) -> None:
     path = output_dir / "checkpoints.jsonl"
     existing: dict[int, dict[str, Any]] = {}
@@ -492,11 +604,40 @@ def _copy_report_checkpoints(progress: dict[str, Any], output_dir: Path) -> None
     for action, item in sorted(progress["items"].items(), key=lambda pair: int(pair[0])):
         if item.get("complete") is not True or int(action) in existing:
             continue
+        baseline_result = item["baseline"]["result"]
+        indexed_result = item["indexed"]["result"]
+        answers_match = baseline_result["answer"] == indexed_result["answer"]
+        if item["expected"]:
+            try:
+                answers_match = (
+                    frozenset(_fact_statements(baseline_result["answer"]))
+                    == frozenset(_fact_statements(indexed_result["answer"]))
+                )
+            except (TypeError, ValueError):
+                answers_match = False
         payload = {
             "schema_version": 1, "sequence": len(existing) + 1, "action": int(action),
-            "query": item["query"], "expected": item["expected"],
-            "baseline": item["baseline"]["result"], "indexed": item["indexed"]["result"],
-            "answers_match": item["baseline"]["result"]["answer"] == item["indexed"]["result"]["answer"],
+            "category": item["category"], "distance_actions": item["distance_actions"],
+            "distance_kind": item["distance_kind"], "query": item["query"],
+            "expected": item["expected"],
+            "baseline": baseline_result, "indexed": indexed_result,
+            "baseline_answer_correct": baseline_result.get(
+                "answer_correct",
+                _answer_is_correct(
+                    baseline_result.get("answer"), item["expected"],
+                    baseline_result.get("released") is True,
+                    baseline_result.get("content_recall"),
+                ),
+            ),
+            "indexed_answer_correct": indexed_result.get(
+                "answer_correct",
+                _answer_is_correct(
+                    indexed_result.get("answer"), item["expected"],
+                    indexed_result.get("released") is True,
+                    indexed_result.get("content_recall"),
+                ),
+            ),
+            "answers_match": answers_match,
         }
         digest = hashlib.sha256((previous + _encoded(payload)).encode("utf-8")).hexdigest()
         record = {**payload, "previous_sha256": previous, "checkpoint_sha256": digest}
@@ -566,6 +707,31 @@ def _log(path: Path, message: str) -> None:
         stream.write(f"{datetime.now(timezone.utc).isoformat()} {message}\n")
         stream.flush()
         os.fsync(stream.fileno())
+
+
+def _run_focused_tests(output_dir: Path) -> dict[str, Any]:
+    repository_root = Path(__file__).resolve().parents[1]
+    command = [sys.executable, "-m", "pytest", "-q", "tests/test_matched_retrieval_performance.py"]
+    completed = subprocess.run(
+        command, cwd=repository_root, capture_output=True, text=True, check=False,
+    )
+    log_path = output_dir / "focused-tests.log"
+    log_path.write_text(
+        "$ " + " ".join(command) + "\n"
+        + completed.stdout
+        + completed.stderr,
+        encoding="utf-8",
+    )
+    match = re.search(r"(\d+) passed(?:,\s*(\d+) skipped)?", completed.stdout)
+    if completed.returncode != 0 or match is None:
+        raise RuntimeError(f"focused benchmark tests failed; inspect {log_path.name}")
+    return {
+        "command": "python -m pytest -q tests/test_matched_retrieval_performance.py",
+        "returncode": completed.returncode,
+        "passed": int(match.group(1)),
+        "skipped": int(match.group(2) or 0),
+        "log": log_path.name,
+    }
 
 
 def _prepare_mathmesh_source(repository: Path, node_modules: Path, revision: str,
@@ -679,7 +845,7 @@ def _start_mathmesh(settings: dict[str, Any], source: Path,
 
 def _start_rag(mode: str, settings: dict[str, Any], state_dir: Path,
                memory_copy: Path, python: Path, framework: Path,
-               recall: Path, rag: Path) -> tuple[subprocess.Popen, Any, Any]:
+               recall: Path, rag: Path, credit_target: int) -> tuple[subprocess.Popen, Any, Any]:
     port = settings["rag_ports"][mode]
     environment = {
         **os.environ,
@@ -731,9 +897,9 @@ def _start_rag(mode: str, settings: dict[str, Any], state_dir: Path,
         with sqlite3.connect(state_dir / f"rag-{mode}.sqlite3") as db:
             row = db.execute("SELECT balance FROM agents WHERE agent_id=?", (agent,)).fetchone()
         balance = int(row[0]) if row else 0
-        if balance < 3:
+        if balance < credit_target:
             _http_json(base + "/admin/agent/credit",
-                       data={"agent_id": agent, "amount": 3 - balance}, headers=headers)
+                       data={"agent_id": agent, "amount": credit_target - balance}, headers=headers)
         sys.path.insert(0, str(recall))
         from adapters.rag_adapter import DeterministicRAGAdapter
 
@@ -769,22 +935,54 @@ def _audit_decision(state_dir: Path, mode: str, request_id: str, agent_id: str,
     if (type(released) is not bool or rows[0][1] != ("release" if released else "hold")
             or payload.get("event") != event or not isinstance(execution, dict)
             or execution != {"retrieval": "backend", "generation": "backend"}
-            or not isinstance(digests, list) or not digests
+            or not isinstance(digests, list)
             or any(not isinstance(item, str) or len(item) != 64 for item in digests)):
         raise RuntimeError("RAG audit row does not contain matching live execution evidence")
     return payload
 
 
-def _result_from_audit(payload: dict[str, Any], expected: str) -> dict[str, Any]:
+def _answer_status(answer: Any, expected: list[str], released: bool,
+                   content_precision: float | None, content_recall: float | None) -> str:
+    if not released:
+        return "held"
+    if not isinstance(answer, str) or not answer:
+        return "missing"
+    if expected and answer in expected:
+        return "correct" if content_recall == 1.0 else "unsupported"
+    if not expected and answer == ABSTENTION_ANSWER:
+        return "correct_abstention"
+    if not expected or content_precision == 0:
+        return "unsupported"
+    return "incorrect_or_unsupported"
+
+
+def _result_from_audit(payload: dict[str, Any], expected: list[str],
+                       relevant_sha256: list[str] | None = None) -> dict[str, Any]:
     answer = payload.get("answer")
-    digest = hashlib.sha256(expected.encode("utf-8")).hexdigest()
     digests = payload["synthetic_retrieval_sha256"]
-    hits = sum(value == digest for value in digests)
+    expected_facts = _fact_statements(expected[0]) if expected else []
+    relevant = (
+        set(relevant_sha256) if relevant_sha256 is not None
+        else {hashlib.sha256(fact.encode("utf-8")).hexdigest() for fact in expected_facts}
+    )
+    retrieved = set(digests)
+    matching = len(retrieved & relevant)
+    precision = matching / len(retrieved) if retrieved else (0.0 if expected else None)
+    recall = matching / len(relevant) if relevant else None
+    status = _answer_status(answer, expected, payload["released"], precision, recall)
     return {
         "answer": answer, "released": payload["released"], "reason": payload.get("reason"),
         "execution": payload["execution"], "retrieved_sha256": digests,
-        "content_recall": 1.0 if hits else 0.0,
-        "content_precision": hits / len(digests),
+        "answer_correct": status in ("correct", "correct_abstention"),
+        "answer_status": status,
+        "content_recall": recall,
+        "content_precision": precision,
+        "expected_fact_count": len(expected_facts),
+        "relevant_content_count": len(relevant),
+        "retrieved_content_count": len(retrieved),
+        "retrieved_chunk_occurrences": len(digests),
+        "matching_content_count": matching,
+        "unsupported_retrieved_count": len(retrieved) - matching,
         "retrieval_audit_rows": 1,
         "routed_event": payload.get("event"),
     }
@@ -880,7 +1078,9 @@ def _execute_side(
         audit = _audit_decision(state_dir, mode, request_id, agent_id, event)
         if audit is None:
             raise RuntimeError("RAG returned a result without a durable audit row")
-        verified = _result_from_audit(audit, query["expected"][0])
+        verified = _result_from_audit(
+            audit, query["expected"], query.get("expected_retrieval_sha256"),
+        )
         if response.get("answer") != verified["answer"] or response.get("response_metadata", {}).get(
             "released"
         ) != verified["released"]:
@@ -891,9 +1091,6 @@ def _execute_side(
             "rss_before_bytes": rss_before, "rss_after_bytes": rss_after,
         }
         _persist_progress(progress_path, key, progress)
-    if (verified["answer"] != query["expected"][0] or verified["released"] is not True
-            or verified["content_recall"] != 1.0):
-        raise RuntimeError(f"{mode} retrieval did not return the exact expected stored fact")
     event_status = None
     receipts = side.setdefault("mathmesh_by_request", {})
     mathmesh_result = receipts.get(request_id)
@@ -937,23 +1134,85 @@ def _query_statistics(results: list[dict[str, Any]]) -> dict[str, Any]:
     cpu = [item["cpu_seconds"] for item in results if item["cpu_seconds"] is not None]
     rss = [value for item in results for value in (item["rss_before_bytes"], item["rss_after_bytes"])
            if value is not None]
+    precisions = [item["content_precision"] for item in results
+                  if item["content_precision"] is not None]
+    recalls = [item["content_recall"] for item in results
+               if item["content_recall"] is not None]
+    statuses = Counter(item["answer_status"] for item in results)
     return {
         "query_count": len(results),
         "total_request_seconds": sum(latencies),
         "queries_per_request_second": len(latencies) / sum(latencies),
         "mean_latency_seconds": sum(latencies) / len(latencies),
-        "p50_latency_seconds": latencies[(len(latencies) - 1) // 2],
-        "p95_latency_seconds": latencies[min(len(latencies) - 1, int(0.95 * len(latencies)))],
-        "p99_latency_seconds": latencies[min(len(latencies) - 1, int(0.99 * len(latencies)))],
+        "p50_latency_seconds": statistics.median(latencies),
+        "p95_latency_seconds": latencies[math.ceil(0.95 * len(latencies)) - 1],
+        "p99_latency_seconds": latencies[math.ceil(0.99 * len(latencies)) - 1],
         "rag_service_cpu_seconds": sum(cpu),
         "sampled_rag_rss_peak_bytes": max(rss) if rss else None,
+        "answer_correct_count": sum(item["answer_correct"] for item in results),
+        "answer_accuracy": sum(item["answer_correct"] for item in results) / len(results),
+        "answer_status_counts": dict(sorted(statuses.items())),
+        "mean_content_precision": sum(precisions) / len(precisions) if precisions else None,
+        "precision_measured_queries": len(precisions),
+        "mean_content_recall": sum(recalls) / len(recalls) if recalls else None,
+        "recall_measured_queries": len(recalls),
+        "unsupported_retrieved_chunks": sum(item["unsupported_retrieved_count"] for item in results),
+    }
+
+
+def _paired_bootstrap_speedup_interval(
+    baseline: list[dict[str, Any]], indexed: list[dict[str, Any]], *,
+    iterations: int = 10_000, seed: int = 20_261_207,
+) -> dict[str, Any]:
+    if len(baseline) != len(indexed) or not baseline:
+        raise ValueError("paired bootstrap requires equal, non-empty samples")
+    rng = random.Random(seed)
+    sample_count = len(baseline)
+    estimates = []
+    for _ in range(iterations):
+        indexes = [rng.randrange(sample_count) for _ in range(sample_count)]
+        denominator = sum(indexed[index]["latency_seconds"] for index in indexes)
+        numerator = sum(baseline[index]["latency_seconds"] for index in indexes)
+        if denominator > 0:
+            estimates.append(numerator / denominator)
+    estimates.sort()
+    if not estimates:
+        raise ValueError("paired bootstrap produced no finite speedup estimates")
+    return {
+        "method": "paired percentile bootstrap of ratio of summed request runtimes",
+        "confidence_level": 0.95,
+        "iterations": len(estimates),
+        "seed": seed,
+        "lower": estimates[int(0.025 * (len(estimates) - 1))],
+        "upper": estimates[int(0.975 * (len(estimates) - 1))],
+    }
+
+
+def _paired_sign_test(baseline: list[dict[str, Any]], indexed: list[dict[str, Any]]) -> dict[str, Any]:
+    wins = sum(right["latency_seconds"] < left["latency_seconds"]
+               for left, right in zip(baseline, indexed))
+    losses = sum(right["latency_seconds"] > left["latency_seconds"]
+                 for left, right in zip(baseline, indexed))
+    ties = len(baseline) - wins - losses
+    non_ties = wins + losses
+    if non_ties:
+        lower = sum(math.comb(non_ties, value) for value in range(wins + 1)) / (2 ** non_ties)
+        upper = sum(math.comb(non_ties, value) for value in range(wins, non_ties + 1)) / (2 ** non_ties)
+        p_value = min(1.0, 2 * min(lower, upper))
+    else:
+        p_value = 1.0
+    return {
+        "indexed_faster": wins, "indexed_slower": losses, "ties": ties,
+        "two_sided_exact_sign_test_p_value": p_value,
     }
 
 
 def compare_results(queries: list[dict[str, Any]], progress: dict[str, Any]) -> dict[str, Any]:
     baseline, indexed = [], []
+    per_query = []
     correctness = True
     precision_ok = True
+    recall_ok = True
     for query in queries:
         item = progress["items"][str(query["action"])]
         left, right = item["baseline"]["result"], item["indexed"]["result"]
@@ -961,97 +1220,202 @@ def compare_results(queries: list[dict[str, Any]], progress: dict[str, Any]) -> 
                 or left.get("latency_seconds") is None or right.get("latency_seconds") is None):
             raise ValueError(f"action {query['action']} lacks a live matched timing")
         for result in (left, right):
-            if (result.get("query") != query["query"] or result.get("expected") != query["expected"]
-                    or result.get("answer") != query["expected"][0] or result.get("released") is not True
-                    or result.get("execution") != {"retrieval": "backend", "generation": "backend"}
-                    or result.get("content_recall") != 1.0):
+            result["answer_correct"] = (
+                result.get("answer_correct", _answer_is_correct(
+                    result.get("answer"), query["expected"], result.get("released") is True,
+                    result.get("content_recall"),
+                )) is True
+                and result.get("query") == query["query"]
+                and result.get("expected") == query["expected"]
+                and result.get("execution") == {"retrieval": "backend", "generation": "backend"}
+            )
+            result.setdefault(
+                "answer_status",
+                "correct" if result["answer_correct"] else "incorrect_or_unsupported",
+            )
+            result.setdefault("unsupported_retrieved_count", 0)
+        facts_match = left["answer"] == right["answer"]
+        if query["expected"]:
+            try:
+                facts_match = (
+                    frozenset(_fact_statements(left["answer"]))
+                    == frozenset(_fact_statements(right["answer"]))
+                )
+            except (TypeError, ValueError):
+                facts_match = False
+        for result in (left, right):
+            if not result["answer_correct"]:
                 correctness = False
-        if left.get("answer") != right.get("answer"):
+        if not facts_match or not left["answer_correct"] or not right["answer_correct"]:
             correctness = False
-        if right.get("content_precision", 0) < left.get("content_precision", 0):
+        left_precision, right_precision = left.get("content_precision"), right.get("content_precision")
+        if left_precision is not None and right_precision is not None:
+            if right_precision < left_precision:
+                precision_ok = False
+        elif query["expected"] and left_precision != right_precision:
             precision_ok = False
+        left_recall, right_recall = left.get("content_recall"), right.get("content_recall")
+        if left_recall is not None and right_recall is not None:
+            if right_recall < left_recall:
+                recall_ok = False
+        elif query["expected"] and left_recall != right_recall:
+            recall_ok = False
         baseline.append(left)
         indexed.append(right)
+        per_query.append({
+            "action": query["action"], "category": query["category"],
+            "distance_actions": query["distance_actions"],
+            "distance_kind": query["distance_kind"], "target_step": query.get("target_step"),
+            "query": query["query"], "expected": query["expected"],
+            "expected_facts": query["expected_facts"],
+            "outdated_answer": query.get("outdated_answer"),
+            "answers_match": facts_match,
+            "baseline": left, "indexed": right,
+            "speedup": left["latency_seconds"] / right["latency_seconds"],
+        })
     baseline_stats, indexed_stats = _query_statistics(baseline), _query_statistics(indexed)
     speedup = baseline_stats["total_request_seconds"] / indexed_stats["total_request_seconds"]
+    category_counts = Counter(query["category"] for query in queries)
+    distance_counts = Counter(query["distance_actions"] for query in queries)
     return {
-        "status": "PASS" if speedup >= 20 and correctness and precision_ok else "FAIL",
+        "status": "PASS" if speedup >= 20 and correctness and precision_ok and recall_ok else "FAIL",
         "target_speedup": 20.0, "speedup": speedup,
-        "target_20x_achieved": speedup >= 20 and correctness and precision_ok,
+        "target_20x_achieved": speedup >= 20 and correctness and precision_ok and recall_ok,
         "correctness_passed": correctness,
         "indexed_precision_not_lower": precision_ok,
+        "indexed_recall_not_lower": recall_ok,
         "baseline": baseline_stats, "indexed": indexed_stats,
+        "paired_bootstrap_speedup_95_ci": _paired_bootstrap_speedup_interval(baseline, indexed),
+        "paired_sign_test": _paired_sign_test(baseline, indexed),
+        "category_counts": dict(sorted(category_counts.items())),
+        "distance_action_counts": dict(sorted(distance_counts.items())),
+        "per_query": per_query,
         "measurement_boundary": (
             "Recall governed request wall time, including local HTTP transport, RAG retrieval, "
             "extractive generation, citation decision and RAG audit; excludes setup, capacity wait "
             "and MathMesh audit delivery"
         ),
-        "scope": "three real paraphrased synthetic fact retrievals against the saved 300K memory snapshot",
+        "scope": "all 90 queries from the existing categorized retrieval trace against the saved 300K memory snapshot",
     }
 
 
 def _render_report(result: dict[str, Any], metadata: dict[str, Any]) -> str:
-    speedup = result["speedup"]
-    status = result["status"]
+    def metric(value: Any) -> str:
+        return "n/a" if value is None else f"{value:.3f}"
+
+    def safe_cell(value: str) -> str:
+        return value.replace("|", "\\|").replace("\n", " ")
+
     rows = []
-    for query in metadata["queries"]:
-        action = query["action"]
-        pair = metadata["progress"]["items"][str(action)]
-        before, after = pair["baseline"]["result"], pair["indexed"]["result"]
+    issues = []
+    for item in result["per_query"]:
+        before, after = item["baseline"], item["indexed"]
         rows.append(
-            f"| {action} | {query['distance_actions']} | {before['latency_seconds']:.6f} | "
-            f"{after['latency_seconds']:.6f} | {before['content_precision']:.3f} | "
-            f"{after['content_precision']:.3f} | "
-            f"{'PASS' if before['answer'] == after['answer'] == query['expected'][0] else 'FAIL'} |"
+            f"| {item['action']} | {item['category']} | {item['distance_actions']:,} | "
+            f"{item['distance_kind']}:{item['target_step']} | {safe_cell(item['query'])} | "
+            f"{before['latency_seconds']:.6f} | {after['latency_seconds']:.6f} | "
+            f"{item['speedup']:.2f}× | {metric(before['content_precision'])} | "
+            f"{metric(after['content_precision'])} | {metric(before['content_recall'])} | "
+            f"{metric(after['content_recall'])} | {before['answer_status']} / {after['answer_status']} |"
         )
+        for mode, side in (("baseline", before), ("indexed", after)):
+            if not side["answer_correct"]:
+                issues.append(
+                    f"| {item['action']} | {item['category']} | {mode} | "
+                    f"{side['answer_status']} | {safe_cell(str(side['answer']))} | "
+                    f"{safe_cell(json.dumps(item['expected'], ensure_ascii=False))} |"
+                )
+    ci = result["paired_bootstrap_speedup_95_ci"]
+    sign_test = result["paired_sign_test"]
+    resource = metadata["resource_summary"]
+    guard_events = resource.get("guard_events", [])
+    issue_section = (
+        "\n".join(issues) if issues else "| None | — | — | No incorrect, missing, held, or unsupported answers | — | — |"
+    )
     return f"""# Matched retrieval performance test
 
-**{status}: 20× target {'achieved' if result['target_20x_achieved'] else 'not achieved'}.**
+**{result['status']}: 20× target {'met' if result['target_20x_achieved'] else 'not met'} on this fixed 90-query trace.**
 
-This is a three-query retrieval-only comparison over the already-completed
-300,000-action baseline's stored memory. It did not repeat the baseline or run
-an endurance workload. The actual RAG and Recall services were used in both
-modes, with the same three query strings and identical memory records. The
-baseline and indexed services used separate copies of that one verified
-snapshot; dataset semantic digests matched.
+## Sample and methodology
 
-## Result
+- **Sample size:** {len(result['per_query'])} paired queries: all entries in the already-verified baseline trace.
+- **Focused test suite:** {result['focused_tests']['passed']} passed,
+  {result['focused_tests']['skipped']} skipped via
+  `{result['focused_tests']['command']}`; log: `{result['focused_tests']['log']}`.
+- **Runner commit:** `{result['benchmark_code_commit']}`.
+- **Coverage:** {json.dumps(result['category_counts'], sort_keys=True)}; distances by action count:
+  {json.dumps(result['distance_action_counts'], sort_keys=True)}.
+- The trace spans target/anchor locations, ten distances from 2 to 299,000 actions,
+  updated and conflicting facts, multi-fact and distractor queries, and 10
+  negative controls whose authenticated baseline evidence records abstention
+  and zero retrieved chunks.
+- Both services used separate, semantically identical copies of the saved
+  599,820-record memory database, the same query text, and the same answer
+  requirements. Requests were interleaved in alternating baseline/indexed order.
+- The authenticated 300K baseline was reused read-only; no 300K write or
+  endurance workload was run.
+- **Timing boundary:** {result['measurement_boundary']}.
+- The path used deterministic retrieval and extractive generation; no LLM
+  inference or external model was used. Precision/recall are not defined for
+  expected-abstention cases and are reported as `n/a` there.
 
-- Baseline governed-request runtime: **{result['baseline']['total_request_seconds']:.6f} s**
-  ({result['baseline']['queries_per_request_second']:.3f} requests/s)
-- Indexed governed-request runtime: **{result['indexed']['total_request_seconds']:.6f} s**
-  ({result['indexed']['queries_per_request_second']:.3f} requests/s)
-- Speedup (baseline runtime ÷ indexed runtime): **{speedup:.3f}×**
-- Correct matching answers: **{'PASS' if result['correctness_passed'] else 'FAIL'}**
-- Indexed source precision not lower: **{'PASS' if result['indexed_precision_not_lower'] else 'FAIL'}**
-- Measurement: {result['measurement_boundary']}.
-- Matching hardware descriptor: **{'PASS' if result.get('same_hardware_descriptor') else 'FAIL'}**
-  (boot identity recorded separately as `{result.get('same_boot_id')}`).
+## Aggregate results
 
-| Action | Distance (writes) | Baseline latency (s) | Indexed latency (s) | Baseline precision | Indexed precision | Correct |
-|---:|---:|---:|---:|---:|---:|---|
+| Metric | Baseline | Indexed |
+|---|---:|---:|
+| Completed queries | {result['baseline']['query_count']} | {result['indexed']['query_count']} |
+| Total governed-request runtime | {result['baseline']['total_request_seconds']:.6f} s | {result['indexed']['total_request_seconds']:.6f} s |
+| Throughput | {result['baseline']['queries_per_request_second']:.3f} requests/s | {result['indexed']['queries_per_request_second']:.3f} requests/s |
+| Mean latency | {result['baseline']['mean_latency_seconds']:.6f} s | {result['indexed']['mean_latency_seconds']:.6f} s |
+| p50 / p95 / p99 latency | {result['baseline']['p50_latency_seconds']:.6f} / {result['baseline']['p95_latency_seconds']:.6f} / {result['baseline']['p99_latency_seconds']:.6f} s | {result['indexed']['p50_latency_seconds']:.6f} / {result['indexed']['p95_latency_seconds']:.6f} / {result['indexed']['p99_latency_seconds']:.6f} s |
+| Correct answers / accuracy | {result['baseline']['answer_correct_count']} / {result['baseline']['answer_accuracy']:.1%} | {result['indexed']['answer_correct_count']} / {result['indexed']['answer_accuracy']:.1%} |
+| Mean precision ({result['baseline']['precision_measured_queries']} measurable) | {metric(result['baseline']['mean_content_precision'])} | {metric(result['indexed']['mean_content_precision'])} |
+| Mean recall ({result['baseline']['recall_measured_queries']} measurable) | {metric(result['baseline']['mean_content_recall'])} | {metric(result['indexed']['mean_content_recall'])} |
+| RAG service CPU | {result['baseline']['rag_service_cpu_seconds']:.3f} s | {result['indexed']['rag_service_cpu_seconds']:.3f} s |
+| Sampled RAG RSS peak | {result['baseline']['sampled_rag_rss_peak_bytes']} bytes | {result['indexed']['sampled_rag_rss_peak_bytes']} bytes |
+
+- **Aggregate speedup:** baseline total runtime ÷ indexed total runtime =
+  **{result['speedup']:.3f}×**.
+- **Paired 95% bootstrap interval:** {ci['lower']:.3f}×–{ci['upper']:.3f}×
+  ({ci['iterations']:,} resamples; {ci['method']}).
+- **Paired exact sign test:** indexed faster on {sign_test['indexed_faster']},
+  slower on {sign_test['indexed_slower']}, tied on {sign_test['ties']};
+  two-sided p = {sign_test['two_sided_exact_sign_test_p_value']:.6g}.
+- Answer correctness: **{'PASS' if result['correctness_passed'] else 'FAIL'}**;
+  indexed precision not lower: **{'PASS' if result['indexed_precision_not_lower'] else 'FAIL'}**;
+  indexed recall not lower: **{'PASS' if result['indexed_recall_not_lower'] else 'FAIL'}**.
+
+## Individual paired results
+
+| Action | Category | Distance | Location (kind:target action) | Query | Baseline s | Indexed s | Speedup | B precision | I precision | B recall | I recall | B / I answer status |
+|---:|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---|
 {chr(10).join(rows)}
 
-## Resources and connected components
+### Incorrect, missing, held, or unsupported answers
 
-- Baseline RAG service CPU: {result['baseline']['rag_service_cpu_seconds']:.6f} s;
-  sampled RAG RSS peak: {result['baseline']['sampled_rag_rss_peak_bytes']} bytes.
-- Indexed RAG service CPU: {result['indexed']['rag_service_cpu_seconds']:.6f} s;
-  sampled RAG RSS peak: {result['indexed']['sampled_rag_rss_peak_bytes']} bytes.
-- Whole-test monitor: {metadata['resource_summary']}.
-- Framework / RAG / Recall / MathMesh / Stability revisions:
+| Action | Category | Mode | Classification | Actual answer | Expected answers |
+|---:|---|---|---|---|---|
+{issue_section}
+
+## Resources, guards, and components
+
+- Whole-test monitor: {json.dumps(resource, sort_keys=True)}.
+- Resource guard events: **{len(guard_events)}**; {json.dumps(guard_events, sort_keys=True) if guard_events else "none"}.
+- Matching hardware descriptor: **{'PASS' if result['same_hardware_descriptor'] else 'FAIL'}**;
+  same boot: `{result['same_boot_id']}`.
+- Pinned Framework / RAG / Recall / MathMesh / Stability revisions:
   `{json.dumps(metadata['revisions'], sort_keys=True)}`.
-- Stability ran as an advisory only; MathMesh accepted and verified the paired
-  event receipts. Neither component's startup or audit latency is included in
-  the retrieval timing boundary.
+- Stability ran advisory-only; MathMesh verified at least one receipt per
+  baseline/indexed query. Startup and MathMesh delivery are excluded from
+  retrieval latency.
 
 ## Limits
 
-This short sample measures the actual lexical/extractive path, not semantic
-retrieval or model inference. It is not a 300K qualification. Host monitoring
-is sampled and cooperative; the shared host had no swap and this test does not
-claim hard host isolation. A result below 20× is a **FAIL** against the target,
-not evidence that the full ecosystem reaches it.
+This is the complete saved 90-case synthetic trace, not a random sample from
+production traffic. The bootstrap interval and sign test describe variation
+within this fixed trace; they do not justify a general ecosystem or semantic
+model-inference claim. Host monitoring is sampled rather than hard isolation;
+the shared host had no swap. No incorrect answer is counted as a speed win.
 """
 
 
@@ -1068,6 +1432,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--python", type=Path, required=True)
     parser.add_argument("--state-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--benchmark-code-commit", required=True)
     return parser.parse_args()
 
 
@@ -1092,6 +1457,7 @@ def main() -> None:
     _check_capacity(state_dir)
     log_path = output_dir / "test.log"
     _log(log_path, "preflight started; bounded retrieval-only test")
+    focused_tests = _run_focused_tests(output_dir)
 
     baseline, queries = _load_baseline_queries(baseline_output, baseline_state)
     baseline_settings = _read_private_json(baseline_state / "settings.json")
@@ -1198,7 +1564,7 @@ def main() -> None:
         for mode, data_copy in (("baseline", baseline_copy), ("indexed", indexed_copy)):
             process, log, adapter = _start_rag(
                 mode, settings, state_dir, data_copy, python, framework,
-                repositories["recall"], repositories["rag"],
+                repositories["recall"], repositories["rag"], len(queries),
             )
             processes.append(process)
             logs.append(log)
@@ -1206,21 +1572,24 @@ def main() -> None:
 
         monitor = ResourceSampler(state_dir, [pg_pid, math_pid] + [item[0] for item in services.values()])
         monitor.start()
-        call_order = (
-            ("baseline", "indexed"),
-            ("indexed", "baseline"),
-            ("baseline", "indexed"),
-        )
-        for query, order in zip(queries, call_order):
+        for index, query in enumerate(queries):
             _check_capacity(state_dir)
             if monitor.breach:
                 raise RuntimeError(monitor.breach)
             action = query["action"]
             pair = _read_progress_item(progress, action)
-            pair.update({"query": query["query"], "expected": query["expected"]})
+            pair.update({
+                "category": query["category"],
+                "distance_actions": query["distance_actions"],
+                "distance_kind": query["distance_kind"],
+                "query": query["query"],
+                "expected": query["expected"],
+            })
             _persist_progress(progress_path, progress_key, progress)
+            order = (("baseline", "indexed") if index % 2 == 0 else ("indexed", "baseline"))
             for mode in order:
-                if pair.get(mode, {}).get("result") is not None:
+                existing = pair.get(mode, {}).get("result")
+                if isinstance(existing, dict) and existing.get("latency_seconds") is not None:
                     continue
                 pid, _, adapter = services[mode]
                 _execute_side(
@@ -1243,7 +1612,7 @@ def main() -> None:
             math_url + "/api/functions/verifyAuditChain",
             data={}, headers={"Authorization": f"Bearer {math_token}"},
         )
-        if math_audit.get("ok") is not True or math_audit.get("checked", 0) < 6:
+        if math_audit.get("ok") is not True or math_audit.get("checked", 0) < 2 * len(queries):
             raise RuntimeError("MathMesh full audit chain did not verify all test events")
         progress["mathmesh_audit"] = {"status": "PASS", "checked": math_audit["checked"]}
         _persist_progress(progress_path, progress_key, progress)
@@ -1262,6 +1631,11 @@ def main() -> None:
         result["mathmesh_audit"] = progress["mathmesh_audit"]
         result["stability"] = stability
         result["resource_summary"] = resource_summary
+        result["memory_snapshot_semantic_sha256"] = baseline_digest
+        result["memory_snapshot_records"] = record_count
+        result["matched_snapshot_copies"] = {
+            "baseline": left_digest, "indexed": right_digest,
+        }
         result["baseline_run"] = {
             "run_id": baseline["run_id"], "completed_actions": baseline["completed_step"],
             "memory_semantic_sha256": baseline_digest, "memory_records": record_count,
@@ -1288,18 +1662,15 @@ def main() -> None:
             Path("/proc/sys/kernel/random/boot_id").read_text().strip()
             == machine_baseline["boot_id"]
         )
+        result["hardware_descriptors"] = {
+            "baseline": machine_baseline, "expanded_test": machine_current,
+        }
+        result["benchmark_run_id"] = RUN_ID
         result["revisions"] = revisions
+        result["benchmark_code_commit"] = args.benchmark_code_commit
+        result["focused_tests"] = focused_tests
         result["baseline_output_sha256"] = _sha256_file(baseline_output)
-        result["queries"] = [
-            {
-                "action": query["action"], "category": query["category"],
-                "distance_actions": query["distance_actions"], "query": query["query"],
-                "expected": query["expected"][0],
-                "baseline": progress["items"][str(query["action"])]["baseline"]["result"],
-                "indexed": progress["items"][str(query["action"])]["indexed"]["result"],
-            }
-            for query in queries
-        ]
+        result["queries"] = result["per_query"]
         if not result["same_hardware_descriptor"] or resource_summary.get("breach") is not None:
             result["status"] = "FAIL"
             result["target_20x_achieved"] = False

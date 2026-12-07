@@ -1,5 +1,5 @@
-import json
 import hashlib
+import json
 import os
 import tempfile
 import unittest
@@ -8,9 +8,12 @@ from uuid import NAMESPACE_URL, uuid5
 from unittest.mock import patch
 
 from qualification.run_matched_retrieval_test import (
+    ABSTENTION_ANSWER,
     RUN_ID,
+    _result_from_audit,
     _execute_side,
     _make_event,
+    _fact_statements,
     _copy_report_checkpoints,
     compare_results,
 )
@@ -19,7 +22,21 @@ from qualification.run_matched_retrieval_test import (
 class MatchedRetrievalPerformanceTests(unittest.TestCase):
     def setUp(self):
         self.queries = [
-            {"action": action, "query": f"query {action}", "expected": [f"fact {action}"]}
+            {
+                "action": action,
+                "query": f"query {action}",
+                "expected": [
+                    f"Synthetic marker {action}: asset asset-{action} has recorded fact {action}.",
+                ],
+                "expected_facts": [
+                    *_fact_statements(
+                        f"Synthetic marker {action}: asset asset-{action} has recorded fact {action}.",
+                    ),
+                ],
+                "category": "exact",
+                "distance_actions": action,
+                "distance_kind": "target",
+            }
             for action in (60002, 60800, 63200)
         ]
         self.progress = {"items": {}}
@@ -29,6 +46,9 @@ class MatchedRetrievalPerformanceTests(unittest.TestCase):
                 "query": query["query"],
                 "expected": query["expected"],
                 "complete": True,
+                "category": query["category"],
+                "distance_actions": query["distance_actions"],
+                "distance_kind": query["distance_kind"],
                 "baseline": {"result": self.result(query, "baseline", 0.4, 0.5)},
                 "indexed": {"result": self.result(query, "indexed", 0.02, 0.025)},
             }
@@ -57,6 +77,8 @@ class MatchedRetrievalPerformanceTests(unittest.TestCase):
         self.assertAlmostEqual(result["speedup"], 20.0)
         self.assertTrue(result["correctness_passed"])
         self.assertTrue(result["indexed_precision_not_lower"])
+        self.assertEqual(result["paired_sign_test"]["indexed_faster"], 3)
+        self.assertAlmostEqual(result["paired_bootstrap_speedup_95_ci"]["lower"], 20.0)
         self.assertEqual(result["status"], "PASS")
 
         self.progress["items"]["60800"]["indexed"]["result"]["answer"] = "wrong"
@@ -70,6 +92,43 @@ class MatchedRetrievalPerformanceTests(unittest.TestCase):
         result = compare_results(self.queries, self.progress)
         self.assertFalse(result["indexed_precision_not_lower"])
         self.assertFalse(result["target_20x_achieved"])
+
+    def test_multifact_recall_and_expected_abstention_are_measured(self):
+        first = self.queries[0]["expected"][0]
+        second = "Synthetic marker 70000: asset asset-70000 has recorded fact 70000."
+        unrelated = "Synthetic marker 70001: asset asset-70001 has recorded fact 70001."
+        payload = {
+            "answer": first,
+            "released": True,
+            "execution": {"retrieval": "backend", "generation": "backend"},
+            "synthetic_retrieval_sha256": [
+                hashlib.sha256(first.encode()).hexdigest(),
+                hashlib.sha256(unrelated.encode()).hexdigest(),
+            ],
+        }
+        measured = _result_from_audit(payload, [first + " " + second, second + " " + first])
+        self.assertEqual(measured["content_precision"], 0.5)
+        self.assertEqual(measured["content_recall"], 0.5)
+        self.assertFalse(measured["answer_correct"])
+        self.assertEqual(measured["answer_status"], "incorrect_or_unsupported")
+
+        payload["answer"] = first + " " + second
+        measured = _result_from_audit(payload, [first + " " + second, second + " " + first])
+        self.assertFalse(measured["answer_correct"])
+        self.assertEqual(measured["answer_status"], "unsupported")
+
+        payload["answer"] = ABSTENTION_ANSWER
+        payload["synthetic_retrieval_sha256"] = []
+        measured = _result_from_audit(payload, [])
+        self.assertTrue(measured["answer_correct"])
+        self.assertEqual(measured["answer_status"], "correct_abstention")
+        self.assertIsNone(measured["content_precision"])
+        self.assertIsNone(measured["content_recall"])
+
+        payload["answer"] = "Unsupported answer."
+        measured = _result_from_audit(payload, [])
+        self.assertFalse(measured["answer_correct"])
+        self.assertEqual(measured["answer_status"], "unsupported")
 
     def test_completed_pair_checkpoints_are_idempotent_and_chained(self):
         progress = {"items": self.progress["items"]}
