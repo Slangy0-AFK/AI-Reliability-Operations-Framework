@@ -72,4 +72,4 @@ python examples/demo.py
 python -m ai_reliability.evaluation
 ```
 
-See [operations](docs/OPERATIONS.md), [integration guide](docs/INTEGRATION_GUIDE.md), and [roadmap](docs/ROADMAP.md) for configuration and deployment details.
+See [operations](docs/OPERATIONS.md), [integration guide](docs/INTEGRATION_GUIDE.md), [PyPI publishing](docs/PUBLISHING.md), and [roadmap](docs/ROADMAP.md) for configuration and deployment details.
