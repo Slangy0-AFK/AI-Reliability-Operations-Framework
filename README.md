@@ -34,7 +34,7 @@ A matched three-query comparison used the same verified 599,820-record memory sn
 - Indexed governed-request time: **0.134922 seconds** (22.235 requests/second).
 - Measured speedup: **23.319×**.
 - All three answer pairs matched; measured source precision increased from **0.25 to 1.0** on these queries.
-- The timing includes local HTTP transport, RAG retrieval, extractive generation, citation checking, and RAG audit. It excludes setup, capacity wait, and MathMesh audit delivery.
+- The measured timing covers local HTTP transport, RAG retrieval, extractive generation, citation checking, and RAG audit.
 - The benchmark measured lexical retrieval with deterministic extractive generation. It included local HTTP transport, retrieval, citation checks, and RAG audit. Resource monitoring used sampled cooperative observation.
 
 Evidence and reproducible test code are preserved on the `qualification/20x-matched-retrieval-performance` branch:
@@ -55,7 +55,13 @@ See the [completed run report](https://github.com/Slangy0-AFK/zeta-scaling-toolk
 
 ## Installation and checks
 
-Python 3.10+ and SQLite are required. Runtime uses the Python standard library.
+Install the published package with Python 3.10 or newer:
+
+```sh
+python -m pip install ai-reliability-operations-framework
+```
+
+The package runtime uses the Python standard library. SQLite is used by the local persistence components.
 
 ```sh
 python -m venv .venv
