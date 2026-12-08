@@ -1,10 +1,30 @@
 # AI Reliability & Operations Framework
 
-A local-first Python framework that connects operational controls around existing AI systems. It provides a common layer for request governance, memory and state handling, data validation, coordination, recovery, observability, and cost reporting. The framework is designed to make system behavior measurable and operational decisions traceable.
+The AI Reliability & Operations Framework is the central coordination layer for a modular AI system. It connects request governance, memory and retrieval, data validation, workload planning, recovery, observability, and cost reporting through shared interfaces and traceable module calls.
+
+## System architecture
+
+The framework coordinates specialist repositories while each project retains its own codebase and release cycle.
+
+- **OmniBase AI** provides the user-facing application.
+- **Zeta Scaling Toolkit** supplies attention and compute components.
+- **Recall / DeepTrace** provides persistent memory and retrieval.
+- **MathMesh Governor** provides request admission and governance.
+- **Deterministic RAG Governor** provides retrieval grounding, caching, and audit.
+- **System Stability Toolkit** provides workload and resource planning.
+- **Self-Sustaining Energy** provides facility energy engineering data.
+- **Hamiltonian-Path Blockers research** provides mathematical analysis references.
+- **GB200 engineering packages** provide data-center engineering reference material.
+
+The [integration guide](docs/INTEGRATION_GUIDE.md) defines the system roles, adapter contracts, and request flow. The machine-readable repository inventory is in [integrations/repositories.json](integrations/repositories.json).
+
+## Runtime integration layer
+
+The `ai_reliability.integrations.IntegrationRegistry` provides one adapter interface for specialist modules. It registers each module, routes structured requests, carries a shared trace ID, records execution events, and returns a consistent result containing status, elapsed time, output, or error.
+
+Adapters connect local Python components, authenticated HTTP services, and validated document or data sources. The host application supplies service endpoints, authentication, timeouts, and deployment configuration.
 
 ## Verified results and evidence
-
-The following completed evaluations document performance and reliability across distinct workloads. Each result is reported with its measurement scope and supporting artifacts.
 
 ### Matched retrieval benchmark: 23.319×
 
@@ -22,59 +42,20 @@ Evidence and reproducible test code are preserved on the `qualification/20x-matc
 - [Benchmark report](https://github.com/Slangy0-AFK/AI-Reliability-Operations-Framework/blob/qualification/20x-matched-retrieval-performance/qualification/results/20x-matched-retrieval-20261207/REPORT.md)
 - [Machine-readable results](https://github.com/Slangy0-AFK/AI-Reliability-Operations-Framework/blob/qualification/20x-matched-retrieval-performance/qualification/results/20x-matched-retrieval-20261207/results.json)
 - [Checkpoint chain](https://github.com/Slangy0-AFK/AI-Reliability-Operations-Framework/blob/qualification/20x-matched-retrieval-performance/qualification/results/20x-matched-retrieval-20261207/checkpoints.jsonl)
-- [Benchmark runner](https://github.com/Slangy0-AFK/AI-Reliability-Operations-Framework/blob/qualification/20x-matched-retrieval-performance/qualification/run_matched_retrieval_test.py)
-- [Focused tests](https://github.com/Slangy0-AFK/AI-Reliability-Operations-Framework/blob/qualification/20x-matched-retrieval-performance/tests/test_matched_retrieval_performance.py)
 
-### Separate external-memory workload
+### External-memory workload
 
-A separate completed external-memory workload recorded **300,000 operations** (299,910 writes and 90 retrieval requests). All **90/90 sampled retrievals** were scored correct, with no reported operation errors; the MathMesh audit check reported no problems across the 300,000 events. This result records correctness across the 90 sampled retrieval requests. It is a separate workload from the 23.319× matched performance comparison.
+A separate completed external-memory workload recorded **300,000 operations** (299,910 writes and 90 retrieval requests). All **90/90 sampled retrievals** were scored correct, with no reported operation errors; the MathMesh audit check reported no problems across the 300,000 events.
 
-### Zeta 100,000-token processing experiment
+### Zeta 100,000-token processing
 
-A separate CPU FP32 experiment processed **100,000 contiguous tokens**, reached position 99,999, and passed **56/56 checkpoints**. Reported throughput was 10.7199 tokens/second, total runtime 9,636.7 seconds, and peak process RSS 3,400.3 MiB. This result records contiguous token processing and checkpoint integrity for the stated CPU configuration. Retrieval accuracy is reported in the separate retrieval evaluations.
+A separate CPU FP32 run processed **100,000 contiguous tokens**, reached position 99,999, and passed **56/56 checkpoints**. Reported throughput was 10.7199 tokens/second, runtime was 9,636.7 seconds, and peak process RSS was 3,400.3 MiB. The result applies to the recorded CPU configuration.
 
-See the [Zeta completed run report](https://github.com/Slangy0-AFK/zeta-scaling-toolkit/blob/main/research/zeta100k-fresh-20261117-5bc2985bbe99/FINAL_REPORT.md).
+See the [completed run report](https://github.com/Slangy0-AFK/zeta-scaling-toolkit/blob/main/research/zeta100k-fresh-20261117-5bc2985bbe99/FINAL_REPORT.md).
 
-### Scope and integration status
+## Installation and checks
 
-The results above cover distinct workloads and component configurations. The [integration guide](docs/INTEGRATION_GUIDE.md) documents component interfaces, deployment responsibilities, and integration status across Zeta, Recall/DeepTrace, MathMesh, Deterministic RAG, and Self-Sustaining Energy. Current qualification priorities include model-backed end-to-end performance, independent reproduction, production security review, and measured operating-cost outcomes.
-
-## Architecture
-
-```text
- Application / existing orchestrator (trusted host)
-      |       |           |            |
-  state    tool gate   data checks   coordinator
-  SQLite   allowlists  quarantine    ownership
-      \       |           |            /
-       structured events + bounded retries
-                    |
-        evaluation and cost estimates
-                    |
-       optional external adapters (planned)
-```
-
-The host supplies adapters, authenticates identities and approvals, protects storage, and connects existing systems. Interfaces in `ai_reliability.interfaces` describe small provider contracts; no external project is a dependency. See [integration guide](docs/INTEGRATION_GUIDE.md).
-
-## Component status
-
-| Component | Status | Scope |
-|---|---|---|
-| State and memory | Implemented | SQLite JSON checkpoints, versioned attributed facts, expiry, deletion marker, exact-match drift |
-| Security | Implemented | Exact resource allowlists, expiration, independent admin approval, audit events, heuristic suspicious-text flagging |
-| Enterprise data | Implemented | CSV/JSON input, required types, duplicate/conflict/freshness checks and quarantine reports |
-| Coordination and recovery | Implemented | In-process ownership, dependencies, failure/reassignment, cooperative timeouts and bounded retries |
-| Observability | Implemented | Bounded in-memory structured events and counters |
-| Cost | Implemented | User-supplied unit prices and simple task summaries |
-| Evaluation | Implemented | Six synthetic cross-component smoke checks with JSON output |
-| OpenTelemetry, external project adapters, distributed coordination | Planned | Interfaces and integration guidance only |
-| Host security and enterprise operations | Host-integrated | Authentication, durable audit, sandboxing, and compliance controls are configured by the deployment environment |
-
-Memory records use explicit classification and caller verification. Exact comparison supports deterministic change detection, while semantic review and host-level tool authorization remain part of the integration workflow.
-
-## Installation and use
-
-Python 3.10+ and a local SQLite library are required. No GPU, account, model provider, or paid service is needed. Runtime uses only the Python standard library. The build uses setuptools.
+Python 3.10+ and SQLite are required. Runtime uses the Python standard library.
 
 ```sh
 python -m venv .venv
@@ -82,13 +63,7 @@ python -m venv .venv
 python -m pip install .
 python -m unittest discover -s tests -v
 python examples/demo.py
-python -m ai_reliability.evaluation > evaluation.json
+python -m ai_reliability.evaluation
 ```
 
-The demonstration uses simulated agents, inputs, and a mock tool. Cost examples are configurable assumptions. The evaluation records expected and observed behavior, pass/fail outcomes, environment, configuration, and reproduction commands. See [evaluation and operations](docs/OPERATIONS.md).
-
-`Config(database=":memory:", max_retries=2, event_limit=1000)` validates local settings; values are passed explicitly, and there are no framework-specific environment variables. `SQLiteStore("state.sqlite3")` opts into local persistent storage. For sensitive-data deployments, configure appropriate access controls, retention, encryption, and secure deletion in the host environment.
-
-## Integration and contribution
-
-The framework connects to existing tools and data sources through adapters. Zeta, Recall/DeepTrace, and Self-Sustaining Energy are tracked as integration workstreams in the project roadmap. See [integration guide](docs/INTEGRATION_GUIDE.md), [operations](docs/OPERATIONS.md), and [roadmap](docs/ROADMAP.md). Contributions and responsible security reports are described in [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+See [operations](docs/OPERATIONS.md), [integration guide](docs/INTEGRATION_GUIDE.md), and [roadmap](docs/ROADMAP.md) for configuration and deployment details.
