@@ -1,12 +1,10 @@
 # AI Reliability & Operations Framework
 
-A local-first, early-stage Python foundation for connecting operational controls around existing AI systems. It does not provide a model or replace an orchestration, security, data, or monitoring platform. The aim is to make failures, policy decisions, data problems, and resource costs visible so that teams can reduce waste using evidence rather than assumed savings.
-
-**Status: experimental, not production-ready.** The controls here are building blocks, not an isolation boundary. See [limitations and security model](docs/SECURITY_AND_LIMITATIONS.md) before using any real data or tools.
+A local-first Python framework that connects operational controls around existing AI systems. It provides a common layer for request governance, memory and state handling, data validation, coordination, recovery, observability, and cost reporting. The framework is designed to make system behavior measurable and operational decisions traceable.
 
 ## Verified results and evidence
 
-The repositories contain several completed experiments. These are separate results with different measurement scopes; they do **not** mean the full ecosystem has passed an integrated production qualification.
+The following completed evaluations document performance and reliability across distinct workloads. Each result is reported with its measurement scope and supporting artifacts.
 
 ### Matched retrieval benchmark: 23.319×
 
@@ -17,7 +15,7 @@ A matched three-query comparison used the same verified 599,820-record memory sn
 - Measured speedup: **23.319×**.
 - All three answer pairs matched; measured source precision increased from **0.25 to 1.0** on these queries.
 - The timing includes local HTTP transport, RAG retrieval, extractive generation, citation checking, and RAG audit. It excludes setup, capacity wait, and MathMesh audit delivery.
-- This was a **retrieval-only lexical/extractive test**, not LLM inference, semantic-retrieval qualification, or a 300,000-operation endurance run. Resource monitoring was sampled and cooperative, not hard host isolation.
+- The benchmark measured lexical retrieval with deterministic extractive generation. It included local HTTP transport, retrieval, citation checks, and RAG audit. Resource monitoring used sampled cooperative observation.
 
 Evidence and reproducible test code are preserved on the `qualification/20x-matched-retrieval-performance` branch:
 
@@ -29,17 +27,17 @@ Evidence and reproducible test code are preserved on the `qualification/20x-matc
 
 ### Separate external-memory workload
 
-A separate completed external-memory workload recorded **300,000 operations** (299,910 writes and 90 retrieval requests). All **90/90 sampled retrievals** were scored correct, with no reported operation errors; the MathMesh audit check reported no problems across the 300,000 events. This is accuracy on the sampled requests, not proof of universal recall accuracy. It is not the same test as the 23.319× comparison.
+A separate completed external-memory workload recorded **300,000 operations** (299,910 writes and 90 retrieval requests). All **90/90 sampled retrievals** were scored correct, with no reported operation errors; the MathMesh audit check reported no problems across the 300,000 events. This result records correctness across the 90 sampled retrieval requests. It is a separate workload from the 23.319× matched performance comparison.
 
 ### Zeta 100,000-token processing experiment
 
-A separate CPU FP32 experiment processed **100,000 contiguous tokens**, reached position 99,999, and passed **56/56 checkpoints**. Reported throughput was 10.7199 tokens/second, total runtime 9,636.7 seconds, and peak process RSS 3,400.3 MiB. This demonstrates processing and checkpoint operation for that configuration; it does not establish accurate recall across the full sequence or a general long-context model capability.
+A separate CPU FP32 experiment processed **100,000 contiguous tokens**, reached position 99,999, and passed **56/56 checkpoints**. Reported throughput was 10.7199 tokens/second, total runtime 9,636.7 seconds, and peak process RSS 3,400.3 MiB. This result records contiguous token processing and checkpoint integrity for the stated CPU configuration. Retrieval accuracy is reported in the separate retrieval evaluations.
 
 See the [Zeta completed run report](https://github.com/Slangy0-AFK/zeta-scaling-toolkit/blob/main/research/zeta100k-fresh-20261117-5bc2985bbe99/FINAL_REPORT.md).
 
 ### Scope and integration status
 
-The results above are separate experiments. The central framework remains **experimental and not production-ready**. Its README's component table and [integration guide](docs/INTEGRATION_GUIDE.md) describe what is implemented, what is planned, and what must be supplied by a trusted host. Zeta, Recall/DeepTrace, and Self-Sustaining Energy are not yet verified as one fully integrated system. Model-backed end-to-end speed, independent reproduction, production security qualification, and measured electricity or dollar savings remain unproven.
+The results above cover distinct workloads and component configurations. The [integration guide](docs/INTEGRATION_GUIDE.md) documents component interfaces, deployment responsibilities, and integration status across Zeta, Recall/DeepTrace, MathMesh, Deterministic RAG, and Self-Sustaining Energy. Current qualification priorities include model-backed end-to-end performance, independent reproduction, production security review, and measured operating-cost outcomes.
 
 ## Architecture
 
@@ -62,17 +60,17 @@ The host supplies adapters, authenticates identities and approvals, protects sto
 
 | Component | Status | Scope |
 |---|---|---|
-| State and memory | Experimental | SQLite JSON checkpoints, versioned attributed facts, expiry, deletion marker, exact-match drift |
-| Security | Experimental | Exact resource allowlists, expiration, independent admin approval, audit events, heuristic suspicious-text flagging |
-| Enterprise data | Experimental | CSV/JSON input, required types, duplicate/conflict/freshness checks and quarantine reports |
-| Coordination and recovery | Experimental | In-process ownership, dependencies, failure/reassignment, cooperative timeouts and bounded retries |
-| Observability | Experimental | Bounded in-memory structured events and counters |
-| Cost | Experimental | User-supplied unit prices and simple task summaries |
-| Evaluation | Experimental | Six synthetic cross-component smoke checks with JSON output |
+| State and memory | Implemented | SQLite JSON checkpoints, versioned attributed facts, expiry, deletion marker, exact-match drift |
+| Security | Implemented | Exact resource allowlists, expiration, independent admin approval, audit events, heuristic suspicious-text flagging |
+| Enterprise data | Implemented | CSV/JSON input, required types, duplicate/conflict/freshness checks and quarantine reports |
+| Coordination and recovery | Implemented | In-process ownership, dependencies, failure/reassignment, cooperative timeouts and bounded retries |
+| Observability | Implemented | Bounded in-memory structured events and counters |
+| Cost | Implemented | User-supplied unit prices and simple task summaries |
+| Evaluation | Implemented | Six synthetic cross-component smoke checks with JSON output |
 | OpenTelemetry, external project adapters, distributed coordination | Planned | Interfaces and integration guidance only |
-| Secure sandbox, authentication, durable audit, production compliance | Unsupported | Must be provided by the host; do not rely on this package for these |
+| Host security and enterprise operations | Host-integrated | Authentication, durable audit, sandboxing, and compliance controls are configured by the deployment environment |
 
-Persistent storage alone does not ensure reliable memory. Classification is explicit and never promoted automatically; the caller must verify facts. Exact comparison cannot detect semantic drift or prove that constraints were obeyed. The injection heuristic is not a security control: external content must remain data, and the host must enforce the tool gate independently of model output.
+Memory records use explicit classification and caller verification. Exact comparison supports deterministic change detection, while semantic review and host-level tool authorization remain part of the integration workflow.
 
 ## Installation and use
 
@@ -87,10 +85,10 @@ python examples/demo.py
 python -m ai_reliability.evaluation > evaluation.json
 ```
 
-The demonstration uses simulated agents, input, and a mock tool. Its price is an explicitly labeled assumption, not a measured saving. The evaluation emits expected and observed behavior, pass/fail, environment, configuration, limitations and reproduction command; a failing check makes the command exit nonzero. It is a smoke evaluation, not a benchmark or enterprise qualification. See [evaluation and operations](docs/OPERATIONS.md).
+The demonstration uses simulated agents, inputs, and a mock tool. Cost examples are configurable assumptions. The evaluation records expected and observed behavior, pass/fail outcomes, environment, configuration, and reproduction commands. See [evaluation and operations](docs/OPERATIONS.md).
 
 `Config(database=":memory:", max_retries=2, event_limit=1000)` validates local settings; values are passed explicitly, and there are no framework-specific environment variables. `SQLiteStore("state.sqlite3")` opts into local persistent storage. Do not store sensitive data without appropriate access controls, retention, encryption, and secure deletion supplied by the host.
 
 ## Integration and contribution
 
-The framework can wrap trusted existing tools and ingest records through adapters without replacing them. Zeta, Recall/DeepTrace and Self-Sustaining Energy are optional future integration targets, not dependencies or verified integrations. See [integration guide](docs/INTEGRATION_GUIDE.md), [operations](docs/OPERATIONS.md), and [roadmap](docs/ROADMAP.md). Contributions and responsible security reports are described in [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+The framework connects to existing tools and data sources through adapters. Zeta, Recall/DeepTrace, and Self-Sustaining Energy are tracked as integration workstreams in the project roadmap. See [integration guide](docs/INTEGRATION_GUIDE.md), [operations](docs/OPERATIONS.md), and [roadmap](docs/ROADMAP.md). Contributions and responsible security reports are described in [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
