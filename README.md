@@ -70,3 +70,15 @@ python -m ai_reliability.evaluation
 ```
 
 See [operations](docs/OPERATIONS.md), [integration guide](docs/INTEGRATION_GUIDE.md), [PyPI publishing](docs/PUBLISHING.md), and [roadmap](docs/ROADMAP.md) for configuration and deployment details.
+
+
+## Configure the five specialist connections
+
+Set the values in `integrations/.env.example` in the deployment environment, using actual deployed API routes and installed Python function paths.
+
+- MathMesh, Recall, and Deterministic RAG connect through authenticated JSON HTTP adapters.
+- Zeta and System Stability connect through imported Python functions using `package.module:function`.
+- Every adapter receives the original request, prior module outputs, and shared trace ID in a consistent envelope.
+- The runtime requires all five adapters and stops when a module returns an error.
+
+Create the runtime with `create_runtime()` from `ai_reliability.runtime`. Configure the real endpoints and Python entry points before starting the service.
