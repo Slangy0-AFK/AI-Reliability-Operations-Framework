@@ -94,6 +94,8 @@ The shared registry and adapter execution contract are implemented in this repos
 Remote modules use `JsonHttpAdapter` with HTTPS endpoints and optional bearer tokens supplied through environment variables. The example variable names are in [integrations/.env.example](../integrations/.env.example). For example:
 
 ```python
+import os
+
 from ai_reliability import IntegrationRegistry, JsonHttpAdapter
 from ai_reliability.observability import EventLog
 
