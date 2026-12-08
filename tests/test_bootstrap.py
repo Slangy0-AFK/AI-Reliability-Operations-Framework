@@ -18,7 +18,7 @@ class BootstrapTests(unittest.TestCase):
         result = runtime.run("trace-bootstrap", {"query": "test"}, DEFAULT_PIPELINE)
         self.assertEqual(result.status, "completed")
         self.assertEqual([step.module for step in result.steps], list(DEFAULT_PIPELINE))
-        self.assertEqual(result.steps[-1].output["context"], list(DEFAULT_PIPELINE[:-1]))
+        self.assertEqual(result.steps[-1].output["context"], sorted(DEFAULT_PIPELINE[:-1]))
 
     def test_requires_all_modules(self):
         with self.assertRaisesRegex(ValueError, "missing adapters"):
