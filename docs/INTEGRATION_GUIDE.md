@@ -1,17 +1,89 @@
-# Integration guide
+# Repository integration guide
 
-Implement the protocols in `ai_reliability.interfaces` in trusted application code. `StateProvider` saves and loads JSON-compatible mappings by task and version; `MemoryProvider` stores explicitly classified values and source; `DataSource.records` returns record dictionaries; `Monitor.emit` records a trace, component and event. Security policies and tool adapters must be enforced by the host at the execution boundary. Coordinators, cost providers, and evaluation modules can be replaced using the corresponding protocols. These are structural typing contracts, not automatic plugins or compatibility guarantees.
+## Central coordinator
 
-The built-in SQLite store provides checkpoint versions; `load(task_id, version)` retrieves a checkpoint and can be used to restore application state. The caller decides when a checkpoint is valid and how to resume. Sources may use `FileSource` for CSV/JSON or implement `DataSource` for databases, APIs, document stores, and event streams; ingestion, credentials, pagination and network security belong to the adapter. Use `validate` before consumption and review the returned records and reasons. Data quality is not AI interpretation.
+The **AI Reliability & Operations Framework** is the coordination layer for the repository suite. It provides shared task ownership, state and memory contracts, data validation, recovery, observability, cost reporting, and a common adapter registry.
 
-For orchestration, assign a unique task ID and owner, list existing dependency IDs, start only after dependencies complete, and record success or failure. Poll `check_timeouts` and use `reassign` after failure/timeout. The coordinator is not a distributed lock. Route every tool call through `ToolGate`, supply authenticated approvals from a trusted host, and restrict resources in the tool's own service too. Pass the same opaque trace ID to events across components. Export and persistence of events, OpenTelemetry, and actual resource measurement are host responsibilities.
+The **OmniBase AI** application is the user-facing interface. It connects to the coordinator through an authenticated host API. **Zeta Scaling Toolkit** supplies specialist compute and attention components to the execution layer.
 
-## Optional future integration points
+## Connected repository map
 
-No adapter has been implemented or verified against the following projects; no capability is asserted about them:
+| Repository | System role | Adapter contract |
+|---|---|---|
+| [OmniBase AI](https://github.com/Slangy0-AFK/omnibase-ai) | User interface | Authenticated host API |
+| [Zeta Scaling Toolkit](https://github.com/Slangy0-AFK/zeta-scaling-toolkit) | Attention and compute components | Python adapter |
+| [Recall / DeepTrace](https://github.com/Slangy0-AFK/Recall-) | Persistent memory and retrieval | Memory and retrieval adapter |
+| [MathMesh Governor](https://github.com/Slangy0-AFK/mathmesh-governor) | Request governance and admission | Authenticated HTTP adapter |
+| [Deterministic RAG Governor](https://github.com/Slangy0-AFK/deterministic-rag-governor) | Retrieval grounding and audit | Python or HTTP adapter |
+| [System Stability Toolkit](https://github.com/Slangy0-AFK/System-Stability-Toolkit) | Workload and resource planning | Python adapter |
+| [Self-Sustaining Energy](https://github.com/Slangy0-AFK/Self-Sustaining-energy-) | Facility energy domain data | Validated data-source adapter |
+| [Hamiltonian-Path Blockers research](https://github.com/Slangy0-AFK/-Hamiltonian-Path-Blockers-Partition-Rank-Circuit-Bounds-and-a-Conditional-Reduction) | Mathematical analysis reference | Versioned research-data source |
+| [GB200 engineering package — OpenAI edition](https://github.com/Slangy0-AFK/OpenAI-version-gb200-nvl72-feed-package) | Data-center engineering reference | Versioned document source |
+| [GB200 engineering package — Claude edition](https://github.com/Slangy0-AFK/claude-gb200-feed-package) | Data-center engineering reference | Versioned document source |
 
-* [Zeta Scaling Toolkit](https://github.com/Slangy0-AFK/zeta-scaling-toolkit): a future adapter could exchange context/memory measurements and retrieval evaluations.
-* [Recall / DeepTrace](https://github.com/Slangy0-AFK/Recall-): a future adapter could expose retrieval, checkpoints, model adapters, coordination, or qualification results.
-* [Self-Sustaining Energy](https://github.com/Slangy0-AFK/Self-Sustaining-energy-): a future adapter could supply measured facility energy, power, cooling, utilization and costs.
+The machine-readable inventory is [integrations/repositories.json](../integrations/repositories.json). The runtime adapter contract is implemented in `ai_reliability.integrations.IntegrationRegistry`.
 
-Agree on schemas, units, versioning, provenance, authentication, failure handling and retention before implementing any adapter. None of these repositories is required by the core.
+## Runtime contract
+
+Each executable module is connected by a host-supplied adapter with an `execute(payload)` method. The adapter returns a JSON-compatible mapping. The registry:
+
+1. Registers the module name, role, and source repository.
+2. Routes calls through one interface.
+3. Records start, completion, and error events against the same trace ID.
+4. Returns a structured result with module name, status, elapsed time, output, or error.
+
+Example:
+
+```python
+from ai_reliability.integrations import IntegrationRegistry
+from ai_reliability.observability import EventLog
+
+registry = IntegrationRegistry(EventLog(limit=1000))
+registry.register(
+    "system-stability",
+    "workload-and-resource-planning",
+    "Slangy0-AFK/System-Stability-Toolkit",
+    stability_adapter,
+)
+result = registry.invoke(
+    "system-stability",
+    trace_id="request-123",
+    payload={"workload_size": 2048},
+)
+```
+
+Adapters own service authentication, input translation, timeouts, retries, and response validation. The host supplies deployment endpoints and credentials through its own secure configuration. A module is available to the coordinator when its adapter is registered at startup.
+
+## Request flow
+
+```text
+OmniBase AI
+    |
+Authenticated host API
+    |
+AI Reliability coordinator
+    |-- Recall: memory and retrieval
+    |-- Deterministic RAG: evidence alignment and retrieval audit
+    |-- MathMesh: admission and request governance
+    |-- Zeta: compute and attention operations
+    |-- System Stability: workload planning
+    |-- Energy and GB200 sources: engineering context
+    |-- HAMPATH research: mathematical reference
+    |
+Shared trace, decision record, recovery and response
+```
+
+## Integration rules
+
+- Give each request one trace ID and carry it across every module call.
+- Keep each repository independently versioned and deployable.
+- Use authenticated adapters for network services and least-privilege credentials.
+- Validate data, units, source versions, and provenance before a module result is used.
+- Record module version, result status, elapsed time, and decision reason.
+- Treat a failed or unavailable module as an explicit result; do not silently treat it as a successful check.
+- Keep engineering reference material separate from live sensor or facility telemetry.
+- Keep mathematical research claims tied to their documented proof status.
+
+## Integration status
+
+The shared registry and adapter execution contract are implemented in this repository. The inventory defines the module roles and adapter types. Live service connections require the corresponding host adapters and deployment endpoints to be configured; repository registration does not itself create credentials, deploy services, or establish network access.
