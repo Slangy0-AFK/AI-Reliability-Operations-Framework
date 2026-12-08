@@ -87,7 +87,7 @@ python -m ai_reliability.evaluation > evaluation.json
 
 The demonstration uses simulated agents, inputs, and a mock tool. Cost examples are configurable assumptions. The evaluation records expected and observed behavior, pass/fail outcomes, environment, configuration, and reproduction commands. See [evaluation and operations](docs/OPERATIONS.md).
 
-`Config(database=":memory:", max_retries=2, event_limit=1000)` validates local settings; values are passed explicitly, and there are no framework-specific environment variables. `SQLiteStore("state.sqlite3")` opts into local persistent storage. Do not store sensitive data without appropriate access controls, retention, encryption, and secure deletion supplied by the host.
+`Config(database=":memory:", max_retries=2, event_limit=1000)` validates local settings; values are passed explicitly, and there are no framework-specific environment variables. `SQLiteStore("state.sqlite3")` opts into local persistent storage. For sensitive-data deployments, configure appropriate access controls, retention, encryption, and secure deletion in the host environment.
 
 ## Integration and contribution
 
