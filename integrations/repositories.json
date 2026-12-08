@@ -1,0 +1,26 @@
+{
+  "system": "AI Reliability & Operations Framework",
+  "repository": "Slangy0-AFK/AI-Reliability-Operations-Framework",
+  "role": "central-coordinator",
+  "modules": [
+    {"name":"omnibase-ui","repository":"Slangy0-AFK/omnibase-ai","role":"user-interface","connection":"authenticated-host-api"},
+    {"name":"zeta","repository":"Slangy0-AFK/zeta-scaling-toolkit","role":"attention-and-compute-components","connection":"python-adapter"},
+    {"name":"recall","repository":"Slangy0-AFK/Recall-","role":"persistent-memory-and-retrieval","connection":"memory-and-retrieval-adapter"},
+    {"name":"mathmesh","repository":"Slangy0-AFK/mathmesh-governor","role":"request-governance-and-admission","connection":"authenticated-http-adapter"},
+    {"name":"deterministic-rag","repository":"Slangy0-AFK/deterministic-rag-governor","role":"retrieval-grounding-and-audit","connection":"python-or-http-adapter"},
+    {"name":"system-stability","repository":"Slangy0-AFK/System-Stability-Toolkit","role":"workload-and-resource-planning","connection":"python-adapter"},
+    {"name":"self-sustaining-energy","repository":"Slangy0-AFK/Self-Sustaining-energy-","role":"facility-energy-domain-data","connection":"validated-data-source"},
+    {"name":"hampath-mathematics","repository":"Slangy0-AFK/-Hamiltonian-Path-Blockers-Partition-Rank-Circuit-Bounds-and-a-Conditional-Reduction","role":"mathematical-analysis-reference","connection":"versioned-research-data-source"},
+    {"name":"gb200-openai-package","repository":"Slangy0-AFK/OpenAI-version-gb200-nvl72-feed-package","role":"data-center-engineering-reference","connection":"versioned-document-source"},
+    {"name":"gb200-claude-package","repository":"Slangy0-AFK/claude-gb200-feed-package","role":"data-center-engineering-reference","connection":"versioned-document-source"}
+  ],
+  "excluded": [
+    {"repository":"Slangy0-AFK/Tasking-agent","reason":"agent repository"},
+    {"repository":"Slangy0-AFK/The-Loop-Test-","reason":"evaluation and puzzle repository"},
+    {"repository":"Slangy0-AFK/AGI-FINAL-CRUCIBLE-vFinal-THE-PERFECT-BENCHMARK","reason":"evaluation and puzzle repository"},
+    {"repository":"Slangy0-AFK/Carroll-Benchmark","reason":"evaluation repository"},
+    {"repository":"Slangy0-AFK/Sean-Multi-Turn-Adversarial-Eval","reason":"evaluation repository"},
+    {"repository":"Slangy0-AFK/Escalation-Ladder-Test","reason":"evaluation repository"},
+    {"repository":"Slangy0-AFK/SIFT-AI-SANDBOX-LOCK","reason":"retired project"}
+  ]
+}
