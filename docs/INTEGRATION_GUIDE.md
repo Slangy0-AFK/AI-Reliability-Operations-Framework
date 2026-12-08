@@ -19,7 +19,7 @@ The machine-readable list is [integrations/repositories.json](../integrations/re
 
 ## Request runtime
 
-The `SystemRuntime` accepts one request, a trace ID, and an ordered list of registered modules. Each module receives the original request and the successful outputs from earlier modules. A module failure stops the request by default, so an unsuccessful admission or evidence check is not treated as a successful result.
+The `build_system_runtime` function validates and registers all five specialist adapters. The returned `SystemRuntime` accepts one request, a trace ID, and an ordered list of registered modules. Each module receives the original request and the successful outputs from earlier modules. A module failure stops the request by default, so an unsuccessful admission or evidence check is not treated as a successful result.
 
 The coordinator supports two adapter types:
 
@@ -42,24 +42,21 @@ The host can select a shorter sequence when a request does not require every mod
 ## Runtime example
 
 ```python
-from ai_reliability import IntegrationRegistry, SystemRuntime
-from ai_reliability.observability import EventLog
+from ai_reliability import DEFAULT_PIPELINE, build_system_runtime
+from ai_reliability.adapters import CallableAdapter, JsonHttpAdapter
 
-registry = IntegrationRegistry(EventLog())
-# Register the five specialist adapters here. Use CallableAdapter for
-# local Python functions and JsonHttpAdapter for deployed HTTPS services.
-
-runtime = SystemRuntime(registry)
+adapters = {
+    "mathmesh": JsonHttpAdapter("https://mathmesh.example/api/requests", token_env="MATHMESH_TOKEN"),
+    "recall": JsonHttpAdapter("https://recall.example/api/requests", token_env="RECALL_TOKEN"),
+    "deterministic-rag": JsonHttpAdapter("https://rag.example/api/requests", token_env="DETERMINISTIC_RAG_TOKEN"),
+    "zeta": CallableAdapter(zeta_function),
+    "system-stability": CallableAdapter(stability_function),
+}
+runtime = build_system_runtime(adapters)
 result = runtime.run(
     trace_id="request-001",
     payload={"query": "question text"},
-    steps=[
-        "mathmesh",
-        "recall",
-        "deterministic-rag",
-        "zeta",
-        "system-stability",
-    ],
+    steps=DEFAULT_PIPELINE,
 )
 print(result.as_dict())
 ```
