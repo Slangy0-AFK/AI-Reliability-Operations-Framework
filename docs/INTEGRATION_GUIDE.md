@@ -21,7 +21,7 @@ The **OmniBase AI** application is the user-facing interface. It connects to the
 | [GB200 engineering package — OpenAI edition](https://github.com/Slangy0-AFK/OpenAI-version-gb200-nvl72-feed-package) | Data-center engineering reference | Versioned document source |
 | [GB200 engineering package — Claude edition](https://github.com/Slangy0-AFK/claude-gb200-feed-package) | Data-center engineering reference | Versioned document source |
 
-The machine-readable inventory is [integrations/repositories.json](../integrations/repositories.json). The runtime adapter contract is implemented in `ai_reliability.integrations.IntegrationRegistry`.
+The machine-readable inventory is [integrations/repositories.json](../integrations/repositories.json). The runtime adapter contract is implemented in `ai_reliability.integrations.IntegrationRegistry`, and the single-entry ordered request pipeline is implemented in `ai_reliability.system.SystemRuntime`.
 
 ## Runtime contract
 
@@ -52,7 +52,7 @@ result = registry.invoke(
 )
 ```
 
-Adapters own service authentication, input translation, timeouts, retries, and response validation. The host supplies deployment endpoints and credentials through its own secure configuration. A module is available to the coordinator when its adapter is registered at startup.
+Adapters own service authentication, input translation, timeouts, retries, and response validation. The host supplies deployment endpoints and credentials through its own secure configuration. A module is available to the coordinator when its adapter is registered at startup. The `SystemRuntime` entry point runs a declared sequence of registered modules, passes earlier successful outputs forward as context, and stops on a failed step by default.
 
 ## Request flow
 
@@ -112,3 +112,36 @@ registry.register(
 ```
 
 For local Python repositories, wrap the repository's public callable with `CallableAdapter` and register it under the matching module name. For engineering and mathematical repositories, load versioned source documents through the host's approved document adapter and preserve repository revision and source metadata. The [publishing guide](PUBLISHING.md) describes the PyPI 0.2.0 release process.
+
+
+## Unified request entry point
+
+The application submits one request to the coordinator. The host chooses the module sequence required for that request and calls the single runtime entry point:
+
+```python
+from ai_reliability import IntegrationRegistry, SystemRuntime, JsonHttpAdapter
+from ai_reliability.observability import EventLog
+
+registry = IntegrationRegistry(EventLog())
+registry.register(
+    "mathmesh",
+    "request-governance-and-admission",
+    "Slangy0-AFK/mathmesh-governor",
+    JsonHttpAdapter("https://mathmesh.example/api/requests", token_env="MATHMESH_TOKEN"),
+)
+registry.register(
+    "deterministic-rag",
+    "retrieval-grounding-and-audit",
+    "Slangy0-AFK/deterministic-rag-governor",
+    JsonHttpAdapter("https://rag.example/api/requests", token_env="DETERMINISTIC_RAG_TOKEN"),
+)
+
+runtime = SystemRuntime(registry)
+result = runtime.run(
+    trace_id="request-001",
+    payload={"query": "question text", "user_id": "user-123"},
+    steps=["mathmesh", "deterministic-rag"],
+)
+```
+
+The same registry accepts `CallableAdapter` instances for local Python modules. Each service endpoint must implement the shared JSON request/response contract. The repository test suite covers ordered execution, context handoff, and failure handling.
