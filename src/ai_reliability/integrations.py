@@ -111,7 +111,7 @@ class IntegrationRegistry:
                 module=name,
                 status="error",
                 elapsed_seconds=perf_counter() - started,
-                error=f"{type(exc).__name__}: {exc}",
+                error=type(exc).__name__,
             )
             self.log.emit(
                 trace_id,
