@@ -4,20 +4,17 @@ The AI Reliability & Operations Framework is the central coordination layer for 
 
 ## System architecture
 
-The framework coordinates specialist repositories while each project retains its own codebase and release cycle.
+The coordinator connects five specialist modules. Each repository keeps its own implementation and release cycle.
 
-- **OmniBase AI** provides the user-facing application.
-- **Zeta Scaling Toolkit** supplies attention and compute components.
-- **Recall / DeepTrace** provides persistent memory and retrieval.
-- **MathMesh Governor** provides request admission and governance.
-- **Deterministic RAG Governor** provides retrieval grounding, caching, and audit.
-- **System Stability Toolkit** provides workload and resource planning.
-- **Self-Sustaining Energy** provides facility energy engineering data.
-- **Hamiltonian-Path Blockers research** provides mathematical analysis references.
-- **GB200 engineering packages** provide data-center engineering reference material.
+- **MathMesh Governor** — request admission, identity, policy, budgets, and audit.
+- **Recall** — persistent memory and retrieval.
+- **Deterministic RAG Governor** — evidence retrieval, source checks, cache decisions, and audit.
+- **Zeta Scaling Toolkit** — attention and compute components.
+- **System Stability Toolkit** — workload, queue, concurrency, and batch planning.
 
-The [integration guide](docs/INTEGRATION_GUIDE.md) defines the system roles, adapter contracts, and request flow. The machine-readable repository inventory is in [integrations/repositories.json](integrations/repositories.json).
+The shared request flow is: admission and policy checks, memory and evidence retrieval, specialist computation, workload planning, and a traceable response. The coordinator controls the order for each request and passes successful module outputs forward as context.
 
+The [integration guide](docs/INTEGRATION_GUIDE.md) and [module inventory](integrations/repositories.json) define the six-repository system.
 ## Runtime integration layer
 
 The `ai_reliability.system.SystemRuntime` provides one request entry point over the `IntegrationRegistry`. It runs registered modules in order, passes successful outputs to later steps, carries one trace ID across the request, records execution events, and stops by default when a module fails. Local Python callables and authenticated JSON services use the same adapter contract.
