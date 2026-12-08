@@ -102,7 +102,8 @@ class IntegrationRegistry:
                 name,
                 "integration_completed",
                 module=name,
-                elapsed_seconds=result.elapsed_seconds,
+                status=result.status,
+                duration_ms=round(result.elapsed_seconds * 1000, 3),
             )
             return result
         except Exception as exc:
@@ -117,6 +118,7 @@ class IntegrationRegistry:
                 name,
                 "integration_error",
                 module=name,
-                error=result.error,
+                status=result.status,
+                reason=result.error or "adapter invocation failed",
             )
             return result
