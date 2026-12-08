@@ -3,7 +3,7 @@
   "repository": "Slangy0-AFK/AI-Reliability-Operations-Framework",
   "role": "central-coordinator",
   "modules": [
-    {"name":"omnibase-ui","repository":"Slangy0-AFK/omnibase-ai","role":"user-interface","connection":"authenticated-host-api"},
+    {"name":"omnibase","repository":"Slangy0-AFK/omnibase-ai","role":"user-interface","connection":"authenticated-host-api"},
     {"name":"zeta","repository":"Slangy0-AFK/zeta-scaling-toolkit","role":"attention-and-compute-components","connection":"python-adapter"},
     {"name":"recall","repository":"Slangy0-AFK/Recall-","role":"persistent-memory-and-retrieval","connection":"memory-and-retrieval-adapter"},
     {"name":"mathmesh","repository":"Slangy0-AFK/mathmesh-governor","role":"request-governance-and-admission","connection":"authenticated-http-adapter"},
