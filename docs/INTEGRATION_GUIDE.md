@@ -87,3 +87,26 @@ Shared trace, decision record, recovery and response
 ## Integration status
 
 The shared registry and adapter execution contract are implemented in this repository. The inventory defines the module roles and adapter types. Live service connections require the corresponding host adapters and deployment endpoints to be configured; repository registration does not itself create credentials, deploy services, or establish network access.
+
+
+## Deployment configuration
+
+Remote modules use `JsonHttpAdapter` with HTTPS endpoints and optional bearer tokens supplied through environment variables. The example variable names are in [integrations/.env.example](../integrations/.env.example). For example:
+
+```python
+from ai_reliability import IntegrationRegistry, JsonHttpAdapter
+from ai_reliability.observability import EventLog
+
+registry = IntegrationRegistry(EventLog())
+registry.register(
+    "mathmesh",
+    "request-governance-and-admission",
+    "Slangy0-AFK/mathmesh-governor",
+    JsonHttpAdapter(
+        os.environ["MATHMESH_URL"],
+        token_env="MATHMESH_TOKEN",
+    ),
+)
+```
+
+For local Python repositories, wrap the repository's public callable with `CallableAdapter` and register it under the matching module name. For engineering and mathematical repositories, load versioned source documents through the host's approved document adapter and preserve repository revision and source metadata. The [publishing guide](PUBLISHING.md) describes the PyPI 0.2.0 release process.
