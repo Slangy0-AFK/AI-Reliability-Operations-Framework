@@ -17,7 +17,7 @@ The shared request flow is: admission and policy checks, memory and evidence ret
 The [integration guide](docs/INTEGRATION_GUIDE.md) and [module inventory](integrations/repositories.json) define the six-repository system.
 ## Runtime integration layer
 
-The `ai_reliability.system.SystemRuntime` provides one request entry point over the `IntegrationRegistry`. It runs registered modules in order, passes successful outputs to later steps, carries one trace ID across the request, records execution events, and stops by default when a module fails. Local Python callables and authenticated JSON services use the same adapter contract.
+The `ai_reliability.bootstrap.build_system_runtime` function builds the complete six-repository runtime from five configured specialist adapters. `ai_reliability.system.SystemRuntime` provides one request entry point over the `IntegrationRegistry`. It runs registered modules in order, passes successful outputs to later steps, carries one trace ID across the request, records execution events, and stops by default when a module fails. Local Python callables and authenticated JSON services use the same adapter contract.
 
 Adapters connect local Python components, authenticated HTTP services, and validated document or data sources. The host application supplies service endpoints, authentication, timeouts, and deployment configuration.
 
