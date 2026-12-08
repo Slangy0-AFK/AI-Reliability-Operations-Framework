@@ -1,147 +1,76 @@
-# Repository integration guide
+# Six-repository system integration
 
 ## Central coordinator
 
-The **AI Reliability & Operations Framework** is the coordination layer for the repository suite. It provides shared task ownership, state and memory contracts, data validation, recovery, observability, cost reporting, and a common adapter registry.
+The **AI Reliability & Operations Framework** is the single coordination layer. It provides the shared adapter registry, ordered request runtime, trace IDs, execution records, and common result format.
 
-The **OmniBase AI** application is the user-facing interface. It connects to the coordinator through an authenticated host API. **Zeta Scaling Toolkit** supplies specialist compute and attention components to the execution layer.
+The system contains six repositories:
 
-## Connected repository map
-
-| Repository | System role | Adapter contract |
+| Repository | Role | Connection |
 |---|---|---|
-| [OmniBase AI](https://github.com/Slangy0-AFK/omnibase-ai) | User interface | Authenticated host API |
-| [Zeta Scaling Toolkit](https://github.com/Slangy0-AFK/zeta-scaling-toolkit) | Attention and compute components | Python adapter |
-| [Recall / DeepTrace](https://github.com/Slangy0-AFK/Recall-) | Persistent memory and retrieval | Memory and retrieval adapter |
-| [MathMesh Governor](https://github.com/Slangy0-AFK/mathmesh-governor) | Request governance and admission | Authenticated HTTP adapter |
-| [Deterministic RAG Governor](https://github.com/Slangy0-AFK/deterministic-rag-governor) | Retrieval grounding and audit | Python or HTTP adapter |
-| [System Stability Toolkit](https://github.com/Slangy0-AFK/System-Stability-Toolkit) | Workload and resource planning | Python adapter |
-| [Self-Sustaining Energy](https://github.com/Slangy0-AFK/Self-Sustaining-energy-) | Facility energy domain data | Validated data-source adapter |
-| [Hamiltonian-Path Blockers research](https://github.com/Slangy0-AFK/-Hamiltonian-Path-Blockers-Partition-Rank-Circuit-Bounds-and-a-Conditional-Reduction) | Mathematical analysis reference | Versioned research-data source |
-| [GB200 engineering package — OpenAI edition](https://github.com/Slangy0-AFK/OpenAI-version-gb200-nvl72-feed-package) | Data-center engineering reference | Versioned document source |
-| [GB200 engineering package — Claude edition](https://github.com/Slangy0-AFK/claude-gb200-feed-package) | Data-center engineering reference | Versioned document source |
+| [AI Reliability & Operations Framework](https://github.com/Slangy0-AFK/AI-Reliability-Operations-Framework) | Central coordination and request routing | Python package |
+| [MathMesh Governor](https://github.com/Slangy0-AFK/mathmesh-governor) | Request admission, identity, policy, budgets, and audit | Authenticated HTTP adapter |
+| [Recall](https://github.com/Slangy0-AFK/Recall-) | Persistent memory and retrieval | Python or authenticated HTTP adapter |
+| [Deterministic RAG Governor](https://github.com/Slangy0-AFK/deterministic-rag-governor) | Evidence retrieval, source checks, cache decisions, and audit | Python or authenticated HTTP adapter |
+| [Zeta Scaling Toolkit](https://github.com/Slangy0-AFK/zeta-scaling-toolkit) | Attention and compute components | Local Python adapter |
+| [System Stability Toolkit](https://github.com/Slangy0-AFK/System-Stability-Toolkit) | Workload, queue, concurrency, and batch planning | Local Python adapter |
 
-The machine-readable inventory is [integrations/repositories.json](../integrations/repositories.json). The runtime adapter contract is implemented in `ai_reliability.integrations.IntegrationRegistry`, and the single-entry ordered request pipeline is implemented in `ai_reliability.system.SystemRuntime`.
+The machine-readable list is [integrations/repositories.json](../integrations/repositories.json).
 
-## Runtime contract
+## Request runtime
 
-Each executable module is connected by a host-supplied adapter with an `execute(payload)` method. The adapter returns a JSON-compatible mapping. The registry:
+The `SystemRuntime` accepts one request, a trace ID, and an ordered list of registered modules. Each module receives the original request and the successful outputs from earlier modules. A module failure stops the request by default, so an unsuccessful admission or evidence check is not treated as a successful result.
 
-1. Registers the module name, role, and source repository.
-2. Routes calls through one interface.
-3. Records start, completion, and error events against the same trace ID.
-4. Returns a structured result with module name, status, elapsed time, output, or error.
+The coordinator supports two adapter types:
 
-Example:
+- `CallableAdapter` wraps a local Python function.
+- `JsonHttpAdapter` calls a configured HTTPS JSON endpoint with an optional bearer token.
 
-```python
-from ai_reliability.integrations import IntegrationRegistry
-from ai_reliability.observability import EventLog
+Each adapter translates the shared request into the module's native inputs and returns a JSON object. Service-specific credentials and endpoints belong in deployment environment settings, not in source control.
 
-registry = IntegrationRegistry(EventLog(limit=1000))
-registry.register(
-    "system-stability",
-    "workload-and-resource-planning",
-    "Slangy0-AFK/System-Stability-Toolkit",
-    stability_adapter,
-)
-result = registry.invoke(
-    "system-stability",
-    trace_id="request-123",
-    payload={"workload_size": 2048},
-)
-```
+## Suggested request sequence
 
-Adapters own service authentication, input translation, timeouts, retries, and response validation. The host supplies deployment endpoints and credentials through its own secure configuration. A module is available to the coordinator when its adapter is registered at startup. The `SystemRuntime` entry point runs a declared sequence of registered modules, passes earlier successful outputs forward as context, and stops on a failed step by default.
+1. **MathMesh** evaluates request admission and policy.
+2. **Recall** retrieves relevant persistent memory.
+3. **Deterministic RAG** retrieves and checks supporting evidence.
+4. **Zeta** runs the required compute or attention operation.
+5. **System Stability** supplies workload and resource recommendations when needed.
+6. The coordinator returns the collected outputs with the shared trace ID.
 
-## Request flow
+The host can select a shorter sequence when a request does not require every module. Module names and order are explicit in each runtime call.
 
-```text
-OmniBase AI
-    |
-Authenticated host API
-    |
-AI Reliability coordinator
-    |-- Recall: memory and retrieval
-    |-- Deterministic RAG: evidence alignment and retrieval audit
-    |-- MathMesh: admission and request governance
-    |-- Zeta: compute and attention operations
-    |-- System Stability: workload planning
-    |-- Energy and GB200 sources: engineering context
-    |-- HAMPATH research: mathematical reference
-    |
-Shared trace, decision record, recovery and response
-```
-
-## Integration rules
-
-- Give each request one trace ID and carry it across every module call.
-- Keep each repository independently versioned and deployable.
-- Use authenticated adapters for network services and least-privilege credentials.
-- Validate data, units, source versions, and provenance before a module result is used.
-- Record module version, result status, elapsed time, and decision reason.
-- Treat a failed or unavailable module as an explicit result; do not silently treat it as a successful check.
-- Keep engineering reference material separate from live sensor or facility telemetry.
-- Keep mathematical research claims tied to their documented proof status.
-
-## Integration status
-
-The shared registry and adapter execution contract are implemented in this repository. The inventory defines the module roles and adapter types. Live service connections require the corresponding host adapters and deployment endpoints to be configured; repository registration does not itself create credentials, deploy services, or establish network access.
-
-
-## Deployment configuration
-
-Remote modules use `JsonHttpAdapter` with HTTPS endpoints and optional bearer tokens supplied through environment variables. The example variable names are in [integrations/.env.example](../integrations/.env.example). For example:
+## Runtime example
 
 ```python
-import os
-
-from ai_reliability import IntegrationRegistry, JsonHttpAdapter
+from ai_reliability import IntegrationRegistry, SystemRuntime
 from ai_reliability.observability import EventLog
 
 registry = IntegrationRegistry(EventLog())
-registry.register(
-    "mathmesh",
-    "request-governance-and-admission",
-    "Slangy0-AFK/mathmesh-governor",
-    JsonHttpAdapter(
-        os.environ["MATHMESH_URL"],
-        token_env="MATHMESH_TOKEN",
-    ),
-)
-```
-
-For local Python repositories, wrap the repository's public callable with `CallableAdapter` and register it under the matching module name. For engineering and mathematical repositories, load versioned source documents through the host's approved document adapter and preserve repository revision and source metadata. The [publishing guide](PUBLISHING.md) describes the PyPI 0.2.0 release process.
-
-
-## Unified request entry point
-
-The application submits one request to the coordinator. The host chooses the module sequence required for that request and calls the single runtime entry point:
-
-```python
-from ai_reliability import IntegrationRegistry, SystemRuntime, JsonHttpAdapter
-from ai_reliability.observability import EventLog
-
-registry = IntegrationRegistry(EventLog())
-registry.register(
-    "mathmesh",
-    "request-governance-and-admission",
-    "Slangy0-AFK/mathmesh-governor",
-    JsonHttpAdapter("https://mathmesh.example/api/requests", token_env="MATHMESH_TOKEN"),
-)
-registry.register(
-    "deterministic-rag",
-    "retrieval-grounding-and-audit",
-    "Slangy0-AFK/deterministic-rag-governor",
-    JsonHttpAdapter("https://rag.example/api/requests", token_env="DETERMINISTIC_RAG_TOKEN"),
-)
+# Register the five specialist adapters here. Use CallableAdapter for
+# local Python functions and JsonHttpAdapter for deployed HTTPS services.
 
 runtime = SystemRuntime(registry)
 result = runtime.run(
     trace_id="request-001",
-    payload={"query": "question text", "user_id": "user-123"},
-    steps=["mathmesh", "deterministic-rag"],
+    payload={"query": "question text"},
+    steps=[
+        "mathmesh",
+        "recall",
+        "deterministic-rag",
+        "zeta",
+        "system-stability",
+    ],
 )
+print(result.as_dict())
 ```
 
-The same registry accepts `CallableAdapter` instances for local Python modules. Each service endpoint must implement the shared JSON request/response contract. The repository test suite covers ordered execution, context handoff, and failure handling.
+## Operational requirements
+
+- Configure only the endpoints and credentials used by the deployed modules.
+- Keep one trace ID across the complete request.
+- Preserve each module's source version and audit reference in its output.
+- Treat admission and evidence failures as request failures.
+- Use local Python adapters for Zeta and System Stability when installed in the coordinator environment.
+- Keep module versions independently managed; update the coordinator package when its public runtime contract changes.
+
+The coordinator package provides the shared runtime and adapter interfaces. Actual module calls depend on the adapter implementations and deployment settings supplied by the host.
