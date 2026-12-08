@@ -20,7 +20,7 @@ The [integration guide](docs/INTEGRATION_GUIDE.md) defines the system roles, ada
 
 ## Runtime integration layer
 
-The `ai_reliability.integrations.IntegrationRegistry` provides one adapter interface for specialist modules. It registers each module, routes structured requests, carries a shared trace ID, records execution events, and returns a consistent result containing status, elapsed time, output, or error.
+The `ai_reliability.system.SystemRuntime` provides one request entry point over the `IntegrationRegistry`. It runs registered modules in order, passes successful outputs to later steps, carries one trace ID across the request, records execution events, and stops by default when a module fails. Local Python callables and authenticated JSON services use the same adapter contract.
 
 Adapters connect local Python components, authenticated HTTP services, and validated document or data sources. The host application supplies service endpoints, authentication, timeouts, and deployment configuration.
 
