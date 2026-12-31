@@ -6,11 +6,11 @@ The AI Reliability & Operations Framework is the central coordination layer for 
 
 The coordinator connects five specialist modules. Each repository keeps its own implementation and release cycle.
 
-- **MathMesh Governor** — request admission, identity, policy, budgets, and audit.
-- **Recall** — persistent memory and retrieval.
-- **Deterministic RAG Governor** — evidence retrieval, source checks, cache decisions, and audit.
-- **Zeta Scaling Toolkit** — attention and compute components.
-- **System Stability Toolkit** — workload, queue, concurrency, and batch planning.
+- **PromptGate** — request admission, identity, policy, budgets, and audit.
+- **AuditTrail** — persistent memory and retrieval.
+- **CitationGate** — evidence retrieval, source checks, cache decisions, and audit.
+- **ContextWindow** — attention and compute components.
+- **TokenBudget** — workload, queue, concurrency, and batch planning.
 
 The shared request flow is: admission and policy checks, memory and evidence retrieval, specialist computation, workload planning, and a traceable response. The coordinator controls the order for each request and passes successful module outputs forward as context.
 
@@ -48,7 +48,7 @@ A separate completed external-memory workload recorded **300,000 operations** (2
 
 A separate CPU FP32 run processed **100,000 contiguous tokens**, reached position 99,999, and passed **56/56 checkpoints**. Reported throughput was 10.7199 tokens/second, runtime was 9,636.7 seconds, and peak process RSS was 3,400.3 MiB. The result applies to the recorded CPU configuration.
 
-See the [completed run report](https://github.com/Slangy0-AFK/zeta-scaling-toolkit/blob/main/research/zeta100k-fresh-20261117-5bc2985bbe99/FINAL_REPORT.md).
+See the [completed run report](https://github.com/Slangy0-AFK/ContextWindow/blob/main/research/zeta100k-fresh-20261117-5bc2985bbe99/FINAL_REPORT.md).
 
 ## Installation and checks
 
@@ -76,8 +76,8 @@ See [operations](docs/OPERATIONS.md), [integration guide](docs/INTEGRATION_GUIDE
 
 Set the values in `integrations/.env.example` in the deployment environment, using actual deployed API routes and installed Python function paths.
 
-- MathMesh, Recall, and Deterministic RAG connect through authenticated JSON HTTP adapters.
-- Zeta and System Stability connect through imported Python functions using `package.module:function`.
+- PromptGate, AuditTrail, and CitationGate connect through authenticated JSON HTTP adapters.
+- ContextWindow and TokenBudget connect through imported Python functions using `package.module:function`.
 - Every adapter receives the original request, prior module outputs, and shared trace ID in a consistent envelope.
 - The runtime requires all five adapters and stops when a module returns an error.
 
