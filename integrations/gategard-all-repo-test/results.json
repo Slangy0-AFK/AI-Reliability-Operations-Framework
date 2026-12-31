@@ -9,7 +9,7 @@
   },
   "The-Loop-Test- (native)": {
     "status": "PASS",
-    "detail": "12 passed, 8 subtests passed in 0.17s"
+    "detail": "12 passed, 8 subtests passed in 0.18s"
   },
   "Carroll-Benchmark (native)": {
     "status": "PASS",
@@ -57,6 +57,6 @@
   },
   "InvariantGate": {
     "status": "PASS",
-    "detail": "second layer built 2026-12-31; its own suite run live in this test: 35 tests ok (seven fronts + hall of mirrors)"
+    "detail": "second layer built 2026-12-31; its own suite run live in this test: 52 tests ok (seven fronts + hall of mirrors)"
   }
 }
