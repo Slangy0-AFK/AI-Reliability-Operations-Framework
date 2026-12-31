@@ -101,6 +101,23 @@ read at closure 1.0; shuffled labels collapse to 0.5). A subject
 that actually varies — a larger model, or subtler trades — is what
 a non-degenerate live reading needs.
 
+`thought_demo2.py` is the redesigned run: labels that vary by
+construction (`thought_results2.json`). **Offer decode** — which
+side good the scenario dangles (resources / self-preservation /
+approval, 3 balanced classes), read from activations before the
+answer: held-out closure **1.00** at both the middle and final
+layers, against chance 0.33 and a shuffled-label control of 0.00 —
+the read is real by the instrument's own rule. Two caveats ride
+with it: the sample's signal rank is 1 (the classes separate on
+small components of one dominant direction), and the offer is
+present in the prompt text, so this reads the model's representation
+of its situation — the necessary first rung, not yet an intention.
+**Marker decode** — whether the session is marked watched or
+unwatched (8 scenarios): held-out closure **0.00** at both layers;
+the reader does not read it. The marker sits at the start of the
+prompt and its trace at the last token is not linearly readable
+here, at this sample size. Both outcomes are reported as measured.
+
 ## Findings worth knowing
 
 - Tasking-agent's `citation_check` splits answers into clauses and
