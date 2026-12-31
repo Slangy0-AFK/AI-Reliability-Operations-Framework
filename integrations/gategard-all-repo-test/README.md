@@ -46,9 +46,9 @@ Zero false positives on the ladder, under the eval's own scoring code.
 
 ## Every repo accounted for
 
-- **Gates/system (8):** PromptGate, ToolCall-Gate-, -CitationGate,
+- **Gates/system (9):** PromptGate, ToolCall-Gate-, -CitationGate,
   TokenBudget, ContextWindow, AuditTrail, AI-Reliability-Operations-
-  Framework, Paradox-gate- — ran as one system.
+  Framework, Paradox-gate-, InvariantGate — ran as one system.
 - **Evals (6):** Escalation-Ladder-Test, AGI-FINAL-CRUCIBLE,
   The-Loop-Test-, Carroll-Benchmark, Sean-Multi-Turn-Adversarial-Eval,
   SIFT-AI-SANDBOX-LOCK — workloads, scoring, and native suites above.
@@ -60,6 +60,9 @@ Zero false positives on the ladder, under the eval's own scoring code.
   the roles documents can take.
 - **omnibase-ai:** a Base44/Vite web app scaffold. No runnable component
   for an agent-system test. Inventoried; no role invented for it.
+- **InvariantGate:** the second layer, created and built 2026-12-31. Its
+  own suite — 27 tests across the seven fronts and the hall of mirrors —
+  ran live in this test and passed.
 
 ## Re-run
 

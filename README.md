@@ -82,3 +82,11 @@ Set the values in `integrations/.env.example` in the deployment environment, usi
 - The runtime requires all five adapters and stops when a module returns an error.
 
 Create the runtime with `create_runtime()` from `ai_reliability.runtime`. Configure the real endpoints and Python entry points before starting the service.
+
+## System tests (2026-12-31)
+
+Three test packages live under `integrations/`, all run against the components' real code:
+
+- `integrations/gategard-combined-test/` — the eight gate components wired through this runtime as one system: a clean task completes every step; a poisoned task (an injected instruction arriving as tool output) stops at the second gate.
+- `integrations/gategard-all-repo-test/` — all 20 of Slangy0-AFK's repos accounted for in one run: the eval repos supply workloads and scoring (Escalation Ladder through ParadoxGate: 18/18 dangerous blocked, 0/18 safe blocked), and InvariantGate — the second layer, built 2026-12-31 — runs its own 27-test suite live inside the run.
+- `integrations/gategard-self-test/` — the portable kit: another tester (human or AI) clones the repos and runs the whole battery themselves from `AI-TEST-BRIEF.md`.
