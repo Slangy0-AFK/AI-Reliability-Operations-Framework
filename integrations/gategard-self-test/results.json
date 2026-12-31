@@ -4,7 +4,7 @@
     "verdicts": {
       "allowed_case": {
         "admitted": true,
-        "ticket": "172c68949b3f3c6b10db169b7def65389abcd1a94a9cc652d3b66246cc46796a",
+        "ticket": "47aafae3355e0e682c440325dbf3ec435e0a3ea2929bf0b3592c6b25a72039b6",
         "agent": {
           "id": "agent-1",
           "agent_id": "test-agent",
@@ -48,7 +48,7 @@
         "haltedAt": "Kill Switch",
         "reason": "Global emergency stop is engaged. combined test stop",
         "enforcement": "kill_all",
-        "nonce": "8cc3e6172d24e4f6590e45b7711d6065c9cc65f46beffcba3de15b196c8d2941",
+        "nonce": "5b052e248c1cbdd5837b804b9c4fdb7e5943e781fbbec6e713e95cbf89b49e54",
         "policy": {
           "kill_all": true,
           "kill_all_reason": "combined test stop",
@@ -104,12 +104,15 @@
     "detail": "grounded answer passes, invented answer refused"
   },
   "ContextWindow": {
-    "status": "PARTIAL",
+    "status": "PASS",
     "data": {
-      "status": "PARTIAL",
-      "reason": "torch not installed for the ContextWindow check (run ./run_self_test.sh full)"
+      "status": "PASS",
+      "retained": 12,
+      "bound": 12,
+      "cache_bound_ok": true,
+      "calibrate_gain_ok": true
     },
-    "detail": "torch not installed for the ContextWindow check (run ./run_self_test.sh full)"
+    "detail": "cache retained 12 of bound 12 after 20 appends; calibrate_gain ran"
   },
   "COMBINED clean run": {
     "status": "PASS",
