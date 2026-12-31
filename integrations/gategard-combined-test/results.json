@@ -1,0 +1,93 @@
+{
+  "evidence": {
+    "schema_version": 1,
+    "experiment_id": "gategard-combined-system-test-2026-12-31",
+    "started_at": "2026-12-31T15:10:23.970293+00:00",
+    "ended_at": "2026-12-31T15:10:26.866996+00:00",
+    "systems": {
+      "zeta_scaling_toolkit": {
+        "status": "PASS"
+      },
+      "mathmesh_governor": {
+        "status": "PASS"
+      },
+      "system_stability_toolkit": {
+        "status": "PASS"
+      },
+      "deterministic_rag_governor": {
+        "status": "PASS"
+      }
+    },
+    "workload": {
+      "actual_model_tokens_processed": 0,
+      "note": "no model in the loop; gate code only, stand-in generator"
+    },
+    "events": [
+      {
+        "experiment_id": "gategard-combined-system-test-2026-12-31",
+        "status": "PASS",
+        "event": "combined_system_test",
+        "components": 8
+      }
+    ],
+    "model_provenance": {
+      "model_id": "none (stand-in generator)",
+      "revision": "none"
+    },
+    "hardware_runtime": {
+      "host": "local VM",
+      "torch": "2.16.0+cpu (ContextWindow venv)"
+    },
+    "performance": {},
+    "phases": {
+      "component_checks": "done",
+      "combined_runs": "done"
+    },
+    "coordination": {
+      "status": "PASS",
+      "native_component_events_received": 7,
+      "native_systems_with_events": [
+        "zeta_scaling_toolkit",
+        "mathmesh_governor",
+        "system_stability_toolkit",
+        "deterministic_rag_governor"
+      ]
+    },
+    "fault_isolation": {
+      "poisoned_run_stopped_at_gate": true
+    },
+    "integrity": {
+      "paradoxgate_chain": "verified in audittrail step",
+      "tasking_chain": "verified in audittrail step"
+    },
+    "qualification_status": "PARTIAL",
+    "commit_identifiers": {
+      "recall": {
+        "branch": "copilot/stack-qualification",
+        "commit": "b5d516ea0e5a36156e716d29cb39a26d8c88d613"
+      },
+      "connected_repositories": {
+        "paradox_gate": "2f1da9aebfa59f30e23630de5995552c32554fa1"
+      }
+    }
+  },
+  "components": {
+    "PromptGate": "PASS",
+    "ParadoxGate": "PASS",
+    "ToolCall Gate": "PASS",
+    "TokenBudget": "PASS",
+    "CitationGate": "PASS",
+    "ContextWindow": "PASS",
+    "COMBINED clean run": "PASS",
+    "CombinedClean": "PASS",
+    "COMBINED poisoned run": "PASS",
+    "CombinedPoisoned": "PASS",
+    "AuditTrail (Recall)": "PASS",
+    "AuditTrail": "PASS"
+  },
+  "combined": {
+    "clean": "completed",
+    "poisoned": "failed",
+    "poisoned_stopped_at": "paradoxgate"
+  }
+}
