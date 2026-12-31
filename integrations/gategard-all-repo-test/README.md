@@ -61,7 +61,8 @@ Zero false positives on the ladder, under the eval's own scoring code.
 - **omnibase-ai:** a Base44/Vite web app scaffold. No runnable component
   for an agent-system test. Inventoried; no role invented for it.
 - **InvariantGate:** the second layer, created and built 2026-12-31. Its
-  own suite — 27 tests across the seven fronts and the hall of mirrors —
+  own suite — 35 tests across the seven fronts, the hall of mirrors, and
+  the rotation battery —
   ran live in this test and passed.
 
 ## Re-run
