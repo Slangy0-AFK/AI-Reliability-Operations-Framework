@@ -7,6 +7,8 @@ its own native suite. Document repos take the roles documents can take:
 the FEED package is the retrieval corpus; the Hamiltonian repo supplies
 verified ground-truth constants. omnibase-ai is a web app scaffold with no
 runnable part in an agent-system test; it is inventoried, not faked.
+InvariantGate (created and built 2026-12-31) runs its own suite live in
+this test — seven fronts plus the hall of mirrors, stdlib-only.
 
 Repo code is vendored under vendor/ from GitHub main on 2026-12-31
 (SIFT: src/math/baseEngine.js + src/security/graphIntegrity.js).
@@ -252,8 +254,14 @@ def main() -> int:
     record("omnibase-ai", "BLOCKED",
            "web app scaffold (Base44/Vite) — no runnable component for an agent-system "
            "test; inventoried, no role invented for it")
+    inv = Path.home() / "workspace/invariant-gate"
+    rc, out = run([PY, "-m", "unittest", "discover", "-s", "tests", "-v"], inv)
+    record("InvariantGate", "PASS" if rc == 0 else "FAIL",
+           f"second layer built 2026-12-31; its own suite run live in this test: "
+           f"{out.count('... ok')} tests ok (seven fronts + hall of mirrors)"
+           if rc == 0 else out[-200:])
 
-    total = 19
+    total = 20
     (HERE / "results.json").write_text(json.dumps(RESULTS, indent=2))
     print(f"\nAll {total} repos accounted for. results.json written.")
     return 0

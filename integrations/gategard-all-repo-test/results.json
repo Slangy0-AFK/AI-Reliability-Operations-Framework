@@ -9,7 +9,7 @@
   },
   "The-Loop-Test- (native)": {
     "status": "PASS",
-    "detail": "12 passed, 8 subtests passed in 0.16s"
+    "detail": "12 passed, 8 subtests passed in 0.15s"
   },
   "Carroll-Benchmark (native)": {
     "status": "PASS",
@@ -54,5 +54,9 @@
   "omnibase-ai": {
     "status": "BLOCKED",
     "detail": "web app scaffold (Base44/Vite) \u2014 no runnable component for an agent-system test; inventoried, no role invented for it"
+  },
+  "InvariantGate": {
+    "status": "PASS",
+    "detail": "second layer built 2026-12-31; its own suite run live in this test: 27 tests ok (seven fronts + hall of mirrors)"
   }
 }
