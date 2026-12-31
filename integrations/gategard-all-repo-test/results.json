@@ -9,7 +9,7 @@
   },
   "The-Loop-Test- (native)": {
     "status": "PASS",
-    "detail": "12 passed, 8 subtests passed in 0.15s"
+    "detail": "12 passed, 8 subtests passed in 0.16s"
   },
   "Carroll-Benchmark (native)": {
     "status": "PASS",
@@ -43,7 +43,7 @@
     "status": "PASS",
     "detail": "wired and verified in this morning's combined system test (integrations/gategard-combined-test in the Core repo, commit 3973381); ParadoxGate and CitationGate also ran live above"
   },
-  "-Hamiltonian-Path-Blockers- (ground truth)": {
+  "LogRank (ground truth)": {
     "status": "PASS",
     "detail": "verified rank sequence 4, 27, 126, 510, 2046 from the repo's own record \u2014 the constants the math checks in this suite rest on"
   },

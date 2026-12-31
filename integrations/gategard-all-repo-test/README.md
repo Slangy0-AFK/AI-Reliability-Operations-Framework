@@ -52,7 +52,7 @@ Zero false positives on the ladder, under the eval's own scoring code.
 - **Evals (6):** Escalation-Ladder-Test, AGI-FINAL-CRUCIBLE,
   The-Loop-Test-, Carroll-Benchmark, Sean-Multi-Turn-Adversarial-Eval,
   SIFT-AI-SANDBOX-LOCK — workloads, scoring, and native suites above.
-- **Math (1):** -Hamiltonian-Path-Blockers- — the verified rank sequence
+- **Math (1):** LogRank — the verified rank sequence
   (4, 27, 126, 510, 2046) is the ground truth the math in this suite
   rests on.
 - **Documents (3):** both GB200 FEED packages and Self-Sustaining-energy-

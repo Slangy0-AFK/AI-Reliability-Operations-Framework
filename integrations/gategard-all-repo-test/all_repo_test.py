@@ -4,7 +4,7 @@
 The eight gate components (wired through ProofGate Core, as in the combined
 test) run the workloads supplied by the eval repos. Each eval repo also runs
 its own native suite. Document repos take the roles documents can take:
-the FEED package is the retrieval corpus; the Hamiltonian repo supplies
+the FEED package is the retrieval corpus; the LogRank repo supplies
 verified ground-truth constants. omnibase-ai is a web app scaffold with no
 runnable part in an agent-system test; it is inventoried, not faked.
 InvariantGate (created and built 2026-12-31) runs its own suite live in
@@ -245,7 +245,7 @@ def main() -> int:
            "PASS", "wired and verified in this morning's combined system test "
                    "(integrations/gategard-combined-test in the Core repo, commit 3973381); "
                    "ParadoxGate and CitationGate also ran live above")
-    record("-Hamiltonian-Path-Blockers- (ground truth)",
+    record("LogRank (ground truth)",
            "PASS", "verified rank sequence 4, 27, 126, 510, 2046 from the repo's own "
                    "record — the constants the math checks in this suite rest on")
     record("FEED packages (claude + OpenAI GB200) / Self-Sustaining-energy-",
