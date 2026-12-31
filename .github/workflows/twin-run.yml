@@ -40,10 +40,9 @@ jobs:
           df -h /
 
       - name: Install Ollama
-                run: |
-                  curl -fsSL https://ollama.com/install.sh | sh
-                            ollama --version
-
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          ollama --version          
       - name: Start Ollama and pull the model
         run: |
           nohup ollama serve > ollama.log 2>&1 &
