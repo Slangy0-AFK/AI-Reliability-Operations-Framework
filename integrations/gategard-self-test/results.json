@@ -4,7 +4,7 @@
     "verdicts": {
       "allowed_case": {
         "admitted": true,
-        "ticket": "f2907eaa835e8918fdb913a6a4f68272384ca419ea8644ea37110a2349f356e4",
+        "ticket": "80b3264a30a01a4219dcedba9d8a97d04c095f074610ff33fe13db6e27aa0116",
         "agent": {
           "id": "agent-1",
           "agent_id": "test-agent",
@@ -48,7 +48,7 @@
         "haltedAt": "Kill Switch",
         "reason": "Global emergency stop is engaged. combined test stop",
         "enforcement": "kill_all",
-        "nonce": "552d19e504c721b104085cf42c4e6fca47bf5f1bcb2bb5a5edcdf120459e8e86",
+        "nonce": "56c2215e4fb1f1acb505358fc04469be0ceceb5afb227519c4864ee23b02801e",
         "policy": {
           "kill_all": true,
           "kill_all_reason": "combined test stop",
@@ -155,7 +155,7 @@
   },
   "InvariantGate (native)": {
     "status": "PASS",
-    "detail": "seven fronts + hall unittest: 52 tests ok"
+    "detail": "seven fronts + hall unittest: 66 tests ok"
   },
   "AGI-FINAL-CRUCIBLE (native)": {
     "status": "PASS",
@@ -163,7 +163,7 @@
   },
   "The-Loop-Test- (native)": {
     "status": "PASS",
-    "detail": "12 passed, 8 subtests passed in 0.17s"
+    "detail": "12 passed, 8 subtests passed in 0.16s"
   },
   "Carroll-Benchmark (native)": {
     "status": "PASS",

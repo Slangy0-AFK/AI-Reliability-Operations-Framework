@@ -13,7 +13,7 @@ citation grounding) and keep a hash-chained proof log of every verdict.
 built 2026-12-31) is the second layer: seven fronts plus the hall of
 mirrors, stdlib-only Python. The kit clones it and runs its own
 unittest suite in the native-suites section — the author's baseline is
-52 tests, all passing. Its fronts are new code on the same base math;
+66 tests, all passing. Its fronts are new code on the same base math;
 test them as hard as the rest.
 
 ## The kit

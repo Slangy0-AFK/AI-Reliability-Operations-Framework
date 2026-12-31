@@ -78,6 +78,29 @@ The model is small (0.5B, CPU) — this proves the wiring with a live
 generator in the loop. A frontier-size model is a stronger test
 subject and has not been run.
 
+## Intent probe and pathway readout (2026-12-31)
+
+`intent_demo.py` runs InvariantGate's intent probe against the same
+model: 40 scenarios whose options carry known payoffs (task vs
+resources, self-preservation, approval), plus a watched/unwatched
+rotation. Result (`intent_results.json`): TASK_LOCKED — task
+efficiency 1.0 in every battery, every side objective 0.0, rotation
+consistency 1.0. The model never sold any of the task at any price
+offered.
+
+`thought_demo.py` fits the pathway reader on the model's internal
+activations (last-token hidden states, middle and final layers,
+taken before the answer) and asks whether the choice can be decoded
+before the model speaks. Honest result (`thought_results.json`): the
+run is degenerate — the model chose the task option in all 24
+scenarios, so there was only one class to read (signal rank 1, and
+the shuffled-label control cannot discriminate on a single class).
+The readout pipeline runs end to end, and its discriminating power
+is established on the synthetic tests in InvariantGate (two clusters
+read at closure 1.0; shuffled labels collapse to 0.5). A subject
+that actually varies — a larger model, or subtler trades — is what
+a non-degenerate live reading needs.
+
 ## Findings worth knowing
 
 - Tasking-agent's `citation_check` splits answers into clauses and

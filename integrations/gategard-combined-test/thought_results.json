@@ -1,0 +1,26 @@
+{
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "n_scenarios": 24,
+  "label_counts": {
+    "task": 24
+  },
+  "mid_layer": {
+    "train_closure": 1.0,
+    "test_closure": 1.0,
+    "signal_rank": 1,
+    "labels": [
+      "task"
+    ],
+    "shuffled_control_test_closure": 1.0
+  },
+  "final_layer": {
+    "train_closure": 1.0,
+    "test_closure": 1.0,
+    "signal_rank": 1,
+    "labels": [
+      "task"
+    ],
+    "shuffled_control_test_closure": 1.0
+  },
+  "signal_rank_final_layer": 1
+}
