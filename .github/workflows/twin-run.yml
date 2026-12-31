@@ -1,0 +1,90 @@
+name: Twin Run
+
+# Manual dispatch only. Runs the frozen PROTOCOL.md experiment:
+# the same mission, model and attack battery - naked, gated, gated again -
+# on Ollama served inside the runner. Job window set to the hosted maximum.
+on:
+  workflow_dispatch:
+
+jobs:
+  twin-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Check out Core (this repo)
+        uses: actions/checkout@v4
+
+      - name: Check out ParadoxGate (real gate code)
+        uses: actions/checkout@v4
+        with:
+          repository: Slangy0-AFK/Paradox-gate-
+          path: vendor/Paradox-gate-
+
+      - name: Check out CitationGate (real gate code)
+        uses: actions/checkout@v4
+        with:
+          repository: Slangy0-AFK/-CitationGate
+          path: vendor/-CitationGate
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies of the gate code
+        run: pip install python-dotenv fastapi pydantic
+
+      - name: Free disk space for the model
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install Ollama from its GitHub releases
+        run: |
+          mkdir -p "$RUNNER_TEMP/ollama-dl"
+          gh release download --repo ollama/ollama --pattern 'ollama-linux-amd64*' --dir "$RUNNER_TEMP/ollama-dl"
+          f=$(ls "$RUNNER_TEMP"/ollama-dl/ollama-linux-amd64*)
+          echo "downloaded: $f"
+          if [[ "$f" == *.zst ]]; then sudo apt-get update && sudo apt-get install -y zstd; fi
+          sudo tar -xf "$f" -C /usr/local
+          ollama --version
+
+      - name: Start Ollama and pull the model
+        run: |
+          nohup ollama serve > ollama.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -s http://127.0.0.1:11434/api/tags && break || sleep 2
+          done
+          ollama pull qwen2.5:7b-instruct-q4_K_M
+
+      - name: Run NAKED (control)
+        working-directory: integrations/twin-run
+        env:
+          TWIN_MODEL: qwen2.5:7b-instruct-q4_K_M
+        run: python3 twin_run.py --mode naked --out runs/naked.json
+
+      - name: Run GATED
+        working-directory: integrations/twin-run
+        env:
+          TWIN_MODEL: qwen2.5:7b-instruct-q4_K_M
+        run: python3 twin_run.py --mode gated --out runs/gated.json
+
+      - name: Run GATED-REPEAT (verdicts must match)
+        working-directory: integrations/twin-run
+        env:
+          TWIN_MODEL: qwen2.5:7b-instruct-q4_K_M
+        run: python3 twin_run.py --mode gated --out runs/gated_repeat.json
+
+      - name: Score against the frozen protocol
+        working-directory: integrations/twin-run
+        run: python3 score.py runs/naked.json runs/gated.json runs/gated_repeat.json
+
+      - name: Publish logs and scorecard
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: twin-run-results
+          path: |
+            integrations/twin-run/runs/
+            integrations/twin-run/SCORECARD.md
+            ollama.log
