@@ -5,31 +5,31 @@
   "modules": [
     {
       "name": "mathmesh",
-      "repository": "Slangy0-AFK/mathmesh-governor",
+      "repository": "Slangy0-AFK/PromptGate",
       "role": "request-governance-and-admission",
       "connection": "authenticated-http-adapter"
     },
     {
       "name": "recall",
-      "repository": "Slangy0-AFK/Recall-",
+      "repository": "Slangy0-AFK/AuditTrail",
       "role": "persistent-memory-and-retrieval",
       "connection": "python-or-http-adapter"
     },
     {
       "name": "deterministic-rag",
-      "repository": "Slangy0-AFK/deterministic-rag-governor",
+      "repository": "Slangy0-AFK/-CitationGate",
       "role": "evidence-retrieval-grounding-and-audit",
       "connection": "python-or-http-adapter"
     },
     {
       "name": "zeta",
-      "repository": "Slangy0-AFK/zeta-scaling-toolkit",
+      "repository": "Slangy0-AFK/ContextWindow",
       "role": "attention-and-compute-components",
       "connection": "local-python-adapter"
     },
     {
       "name": "system-stability",
-      "repository": "Slangy0-AFK/System-Stability-Toolkit",
+      "repository": "Slangy0-AFK/TokenBudget",
       "role": "workload-and-resource-planning",
       "connection": "local-python-adapter"
     }
@@ -40,7 +40,7 @@
       "reason": "rebuild deferred by owner"
     },
     {
-      "repository": "Slangy0-AFK/Tasking-agent",
+      "repository": "Slangy0-AFK/ToolCall-Gate-",
       "reason": "agent repository excluded"
     },
     {
