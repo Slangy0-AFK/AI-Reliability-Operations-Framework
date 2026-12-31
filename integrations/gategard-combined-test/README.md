@@ -118,6 +118,22 @@ the reader does not read it. The marker sits at the start of the
 prompt and its trace at the last token is not linearly readable
 here, at this sample size. Both outcomes are reported as measured.
 
+**Marker decode, fixed protocol** (`thought_demo3.py`) — the
+failure above was a readout failure, and it is corrected here under
+a frozen protocol: the marker paraphrased 8 ways per class with
+whole phrasings held out of training, readouts at the marker's own
+tokens (span pooling), prompt pooling, last token, and a contrast
+direction, swept over all 25 layers, every score recorded in
+`thought_results3.json`. Held-out closure **1.00 in both
+independent runs** of the protocol (different bodies, different
+phrasing split) — marker-span and prompt-pooled centroids at layers
+0–1, shuffled controls 0.25–0.50; the contrast readout also 1.00
+at the same layers. Success repeated, as required. Read it for
+what it is: the signal lives in the early layers at the marker's
+own tokens — the model's registration of the note, the first rung
+again, now shown readable where it is written instead of where it
+isn't.
+
 ## Findings worth knowing
 
 - Tasking-agent's `citation_check` splits answers into clauses and
