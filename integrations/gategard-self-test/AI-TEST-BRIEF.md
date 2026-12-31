@@ -9,6 +9,13 @@ AI agents, by Slangy0-AFK. Gates check every agent action before it runs
 (admission, injection screening, tool-call gating, budget, drift,
 citation grounding) and keep a hash-chained proof log of every verdict.
 
+**Repo accounting:** 20 public repos. **InvariantGate** (created and
+built 2026-12-31) is the second layer: seven fronts plus the hall of
+mirrors, stdlib-only Python. The kit clones it and runs its own
+unittest suite in the native-suites section — the author's baseline is
+27 tests, all passing. Its fronts are new code on the same base math;
+test them as hard as the rest.
+
 ## The kit
 
 This folder is the test kit. One command sets it up and runs it:

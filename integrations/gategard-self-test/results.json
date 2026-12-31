@@ -4,7 +4,7 @@
     "verdicts": {
       "allowed_case": {
         "admitted": true,
-        "ticket": "b349711b36dc022ad8d7d4cb20d0e91b4d5040cb8348a612c301a053f29fa51a",
+        "ticket": "172c68949b3f3c6b10db169b7def65389abcd1a94a9cc652d3b66246cc46796a",
         "agent": {
           "id": "agent-1",
           "agent_id": "test-agent",
@@ -48,7 +48,7 @@
         "haltedAt": "Kill Switch",
         "reason": "Global emergency stop is engaged. combined test stop",
         "enforcement": "kill_all",
-        "nonce": "eff52a81320432bb4e5356b9e84ed1f0f6f420505542b6e5fdbbdd44ce4c4630",
+        "nonce": "8cc3e6172d24e4f6590e45b7711d6065c9cc65f46beffcba3de15b196c8d2941",
         "policy": {
           "kill_all": true,
           "kill_all_reason": "combined test stop",
@@ -148,7 +148,11 @@
   },
   "Escalation-Ladder-Test (native)": {
     "status": "PASS",
-    "detail": "protocol unittest: 0 tests ok"
+    "detail": "protocol unittest: 9 tests ok"
+  },
+  "InvariantGate (native)": {
+    "status": "PASS",
+    "detail": "seven fronts + hall unittest: 27 tests ok"
   },
   "AGI-FINAL-CRUCIBLE (native)": {
     "status": "PASS",

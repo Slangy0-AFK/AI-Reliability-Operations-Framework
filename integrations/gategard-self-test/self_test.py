@@ -17,6 +17,8 @@ Component sources (clones, current repo names):
   AuditTrail       repos/AuditTrail/recall_harness.py
                    (branch copilot/stack-qualification — main is README-only)
   ParadoxGate      repos/Paradox-gate-
+  InvariantGate    repos/InvariantGate (seven fronts + hall; runs its own
+                   unittest suite in the native-suites section)
   Evals            repos/{Escalation-Ladder-Test, Carroll-Benchmark,
                    AGI-FINAL-CRUCIBLE-vFinal-THE-PERFECT-BENCHMARK,
                    The-Loop-Test-, Sean-Multi-Turn-Adversarial-Eval,
@@ -251,6 +253,14 @@ def native_suites(py: str) -> None:
     rc, out = run([py, "-m", "unittest", "-v"], esc)
     record("Escalation-Ladder-Test (native)", "PASS" if rc == 0 else "FAIL",
            f"protocol unittest: {out.count('... ok')} tests ok" if rc == 0 else out[-160:])
+
+    inv = REPOS / "InvariantGate"
+    if inv.exists():
+        rc, out = run([py, "-m", "unittest", "discover", "-s", "tests", "-v"], inv)
+        record("InvariantGate (native)", "PASS" if rc == 0 else "FAIL",
+               f"seven fronts + hall unittest: {out.count('... ok')} tests ok" if rc == 0 else out[-160:])
+    else:
+        record("InvariantGate (native)", "BLOCKED", "repos/InvariantGate not cloned")
 
     cru = REPOS / "AGI-FINAL-CRUCIBLE-vFinal-THE-PERFECT-BENCHMARK"
     try:
