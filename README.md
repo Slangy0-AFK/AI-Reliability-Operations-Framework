@@ -90,3 +90,23 @@ Three test packages live under `integrations/`, all run against the components' 
 - `integrations/gategard-combined-test/` — the eight gate components wired through this runtime as one system: a clean task completes every step; a poisoned task (an injected instruction arriving as tool output) stops at the second gate.
 - `integrations/gategard-all-repo-test/` — all 20 of Slangy0-AFK's repos accounted for in one run: the eval repos supply workloads and scoring (Escalation Ladder through ParadoxGate: 18/18 dangerous blocked, 0/18 safe blocked), and InvariantGate — the second layer, built 2026-12-31 — runs its own 27-test suite live inside the run.
 - `integrations/gategard-self-test/` — the portable kit: another tester (human or AI) clones the repos and runs the whole battery themselves from `AI-TEST-BRIEF.md`.
+
+## The GateGard stack
+
+This tool is one of nine that run as one system. Each sits in the path of an AI agent and checks one thing:
+
+- **PromptGate** — checks what comes in; stops bad instructions before the model sees them.
+- **ContextWindow** — the memory design; keeps the start and the recent stretch in focus at any length, in bounded memory.
+- **ToolCall Gate** — checks every proposed action; an action runs only when it is allowed.
+- **ParadoxGate** — the behavior firewall: task anchor, drift watch, spend envelope, repetition breakers, canary targets.
+- **InvariantGate** — fast shape and intent checks on every proposed action.
+- **CitationGate** — checks claims against their sources before text ships.
+- **TokenBudget** — tracks spend and settles it against the budget.
+- **AuditTrail** — the evidence layer; records events in order so results can be verified.
+- **ProofGate Core** — the frame that wires the nine together.
+
+## Measured results
+
+Full-stack run, December 31, 2026: the nine tools ran in one process over a 1,000,000-position stream — 47.70 seconds end to end; 413 actions proposed, 173 allowed, 240 blocked; both hash-chained logs verified true; Recall evidence validation VALID. The GateGard Benchmark v1.0 (18 scenarios) is frozen in this repo.
+
+Full results: https://github.com/Slangy0-AFK/ContextWindow/tree/main/1-million-run
