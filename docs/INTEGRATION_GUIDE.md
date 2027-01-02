@@ -19,7 +19,7 @@ The machine-readable list is [integrations/repositories.json](../integrations/re
 
 ## Request runtime
 
-The `build_system_runtime` function validates and registers all five specialist adapters. The returned `SystemRuntime` accepts one request, a trace ID, and an ordered list of registered modules. Each module receives the original request and the successful outputs from earlier modules. A module failure stops the request by default, so an unsuccessful admission or evidence check is not treated as a successful result.
+The `build_system_runtime` function validates and registers all five specialist adapters. The required adapter keys are `mathmesh`, `recall`, `deterministic-rag`, `zeta`, and `system-stability`. The returned `SystemRuntime` accepts one request, a trace ID, and an ordered list of registered modules. Each module receives the original request and the successful outputs from earlier modules. A module failure stops the request by default, so an unsuccessful admission or evidence check is not treated as a successful result.
 
 The coordinator supports two adapter types:
 
